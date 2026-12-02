@@ -19,6 +19,12 @@ from whitecaps_bot.tracker import MatchTracker, compute_poll_delay
 
 logger = logging.getLogger("whitecaps_bot")
 
+# How long to hold an own goal waiting for ESPN's scoreboard before posting it
+# without a score line. Three live-mode polls.
+GOAL_HOLD_LIMIT = timedelta(seconds=30)
+# A scoreboard reading older than this can't belong to the goal being posted.
+SCORE_SEEN_MAX_AGE = timedelta(minutes=5)
+
 
 class WhitecapsBot(commands.Bot):
     def __init__(self, settings: Settings):
@@ -179,7 +185,12 @@ class WhitecapsBot(commands.Bot):
             last_label = label
             await asyncio.sleep(max(0.0, delay - took) if self._match_is_active() else delay)
 
-    def _log_goal_timing(self, how: str, event: KeyEvent | None = None) -> None:
+    def _log_goal_timing(
+        self,
+        how: str,
+        event: KeyEvent | None = None,
+        scoreboard_behind: tuple[int, int] | None = None,
+    ) -> None:
         """Log how long a goal took to reach Discord, to measure feed vs bot delay.
 
         Compare these timestamps with when fans posted about the goal in the
@@ -194,8 +205,15 @@ class WhitecapsBot(commands.Bot):
                     f"ESPN goal time {event.wallclock:%H:%M:%S}Z "
                     f"({(now - event.wallclock).total_seconds():.0f}s before post)"
                 )
-        if self._score_change_seen_at is not None:
-            parts.append(f"score change first seen {(now - self._score_change_seen_at).total_seconds():.0f}s before post")
+        seen = self._score_change_seen_at
+        if seen is not None and now - seen <= SCORE_SEEN_MAX_AGE:
+            parts.append(f"score change first seen {(now - seen).total_seconds():.0f}s before post")
+        if scoreboard_behind is not None:
+            parts.append(
+                f"scoreboard still {scoreboard_behind[0]}-{scoreboard_behind[1]}; score built from goal feed"
+            )
+        # Each reading belongs to one goal; never carry it into the next.
+        self._score_change_seen_at = None
         logger.info(" | ".join(parts))
 
     def _match_is_active(self) -> bool:
@@ -216,6 +234,7 @@ class WhitecapsBot(commands.Bot):
                 match.home_name, match.away_name, match.state,
             )
             self.tracker.reset_for_new_fixture(match.fixture_id, match.starts_at)
+            self._score_change_seen_at = None
             if match.state == "post":
                 # First sighting of this match is after it ended, which means the
                 # bot just (re)started after full time. State lives in memory, so
@@ -301,7 +320,10 @@ class WhitecapsBot(commands.Bot):
             self.tracker.last_score = score
 
         if score_increased:
-            self._score_change_seen_at = datetime.now(timezone.utc)
+            # Only time it if the scoreboard is ahead of what's been posted. When
+            # the goal feed got there first, this is just the scoreboard catching up.
+            if total > sum(self.tracker.displayed_score):
+                self._score_change_seen_at = datetime.now(timezone.utc)
             logger.info(
                 "Score change seen: %s %s-%s %s (%s')",
                 match.home_name, score[0], score[1], match.away_name, match.elapsed,
@@ -323,16 +345,34 @@ class WhitecapsBot(commands.Bot):
                         if event.event_type in ("goal", "penalty_goal", "own_goal"):
                             goal_from_events = True
                         continue
-                    self.tracker.posted_event_keys.add(event.dedupe_key)
                     is_goal = event.event_type in ("goal", "penalty_goal", "own_goal")
-                    if is_goal:
-                        goal_from_events = True
-                        # Reset the periodic timer so it doesn't fire again shortly
-                        # after a real goal was just posted via key events.
-                        self.tracker.last_score_post_time = datetime.now(timezone.utc)
-                    await destination.send(embed=self.tracker.build_key_event_embed(event, match))
-                    if is_goal:
-                        self._log_goal_timing("key event", event)
+                    if not is_goal:
+                        self.tracker.posted_event_keys.add(event.dedupe_key)
+                        await destination.send(embed=self.tracker.build_key_event_embed(event, match))
+                        continue
+
+                    goal_from_events = True
+                    goal_score = self.tracker.goal_score(event, match)
+                    if goal_score is None:
+                        # Scoreboard hasn't caught up and the scoring side is
+                        # unclear (own goal). Wait briefly rather than post a
+                        # wrong score, then post without one.
+                        held = self.tracker.held_goal_since.setdefault(event.dedupe_key, datetime.now(timezone.utc))
+                        if datetime.now(timezone.utc) - held < GOAL_HOLD_LIMIT:
+                            continue
+                    self.tracker.held_goal_since.pop(event.dedupe_key, None)
+                    self.tracker.posted_event_keys.add(event.dedupe_key)
+                    # Reset the periodic timer so it doesn't fire again shortly
+                    # after a real goal was just posted via key events.
+                    self.tracker.last_score_post_time = datetime.now(timezone.utc)
+                    if goal_score is not None:
+                        self.tracker.displayed_score = goal_score
+                    await destination.send(
+                        embed=self.tracker.build_key_event_embed(event, match, score=goal_score)
+                    )
+                    board = (match.home_goals or 0, match.away_goals or 0)
+                    lag = None if goal_score is None or goal_score == board else board
+                    self._log_goal_timing("key event", event, scoreboard_behind=lag)
             except RuntimeError:
                 logger.warning("Key events fetch failed for fixture %s", match.fixture_id)
 
@@ -340,6 +380,7 @@ class WhitecapsBot(commands.Bot):
         # post a generic GOOOAL so goals are never silently missed.
         if score_increased and not goal_from_events:
             self.tracker.last_score_post_time = datetime.now(timezone.utc)
+            self.tracker.displayed_score = (score[0] or 0, score[1] or 0)
             await destination.send(embed=self.tracker.build_score_embed(match))
             self._log_goal_timing("score change, scorer not in feed yet")
 
