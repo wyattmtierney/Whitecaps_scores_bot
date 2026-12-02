@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import time
 import logging
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import discord
@@ -14,7 +16,8 @@ from whitecaps_bot.apifootball import KeyEvent, MatchState, with_retry
 from whitecaps_bot.config import Settings
 from whitecaps_bot.logging_setup import configure_logging
 from whitecaps_bot.provider import ScoreProvider
-from whitecaps_bot.tracker import MatchTracker, compute_poll_delay
+from whitecaps_bot.banner import render_banner
+from whitecaps_bot.tracker import BANNER_FILENAME, MatchTracker, compute_poll_delay
 
 
 logger = logging.getLogger("whitecaps_bot")
@@ -24,6 +27,18 @@ logger = logging.getLogger("whitecaps_bot")
 GOAL_HOLD_LIMIT = timedelta(seconds=30)
 # A scoreboard reading older than this can't belong to the goal being posted.
 SCORE_SEEN_MAX_AGE = timedelta(minutes=5)
+
+# /preview uses this when ESPN has no upcoming fixture to borrow.
+SAMPLE_MATCH = MatchState(
+    fixture_id=0, home_name="Vancouver Whitecaps", away_name="Seattle Sounders FC",
+    home_goals=None, away_goals=None, elapsed=None, short_status="PRE", long_status="",
+    starts_at=datetime.now(timezone.utc) + timedelta(days=3), venue="BC Place",
+    broadcasts=("Apple TV",),
+    home_logo="https://a.espncdn.com/i/teamlogos/soccer/500/9727.png",
+    away_logo="https://a.espncdn.com/i/teamlogos/soccer/500/9726.png",
+    home_color="00245d", away_color="5d9741", home_abbr="VAN", away_abbr="SEA",
+    headline="Sample match",
+)
 
 
 class WhitecapsBot(commands.Bot):
@@ -120,6 +135,21 @@ class WhitecapsBot(commands.Bot):
                 return
             await ctx.send(embed=self.tracker.build_standings_embed(entries))
 
+        @self.hybrid_command(name="preview", description="Post sample match posts here to check the design")
+        @commands.guild_only()
+        @commands.has_permissions(manage_guild=True)
+        @app_commands.default_permissions(manage_guild=True)
+        async def cmd_preview(ctx: commands.Context):
+            await ctx.defer()
+            match = None
+            try:
+                upcoming = await with_retry(lambda: self.api.get_upcoming_fixtures())
+                match = upcoming[0] if upcoming else None
+            except RuntimeError:
+                logger.warning("Preview: upcoming fixtures unavailable; using a sample match")
+            await self.post_preview(ctx.channel, match or SAMPLE_MATCH)
+            await ctx.send("Preview done. These are samples, not a real match.")
+
         @self.hybrid_command(name="help", description="Show available bot commands")
         async def cmd_help(ctx: commands.Context):
             await ctx.send(embed=self.tracker.build_help_embed("/"))
@@ -134,6 +164,53 @@ class WhitecapsBot(commands.Bot):
 
         if self.settings.channel_id or self.settings.forum_channel_id:
             self.update_task = asyncio.create_task(self._live_update_loop())
+
+    async def post_preview(self, channel, match: MatchState) -> None:
+        """Post a full sample match into ``channel``: the match-day opener
+        (banner, poll), then kickoff, goals both ways, a card, a sub, half
+        time and full time. Uses the real fixture's teams, crests and kickoff
+        when given one; every score and player is made up."""
+        wc_home = "whitecaps" in match.home_name.lower() or "vancouver" in match.home_name.lower()
+        opp = match.away_name if wc_home else match.home_name
+
+        def at(minute, wc, other, status="IN"):
+            home, away = (wc, other) if wc_home else (other, wc)
+            return replace(match, home_goals=home, away_goals=away, elapsed=minute, short_status=status)
+
+        def ev(kind, minute, ours, player, detail=""):
+            team = (match.home_name if wc_home else match.away_name) if ours else opp
+            return KeyEvent(fixture_id=match.fixture_id, elapsed=minute, team_name=team,
+                            event_type=kind, text="", player_name=player, detail=detail)
+
+        def score(wc, other):
+            return (wc, other) if wc_home else (other, wc)
+
+        await channel.send(
+            "**Preview of the match posts.** Real fixture details, made-up scores and players. "
+            "Not a real match."
+        )
+        banner = await render_banner(match)
+        file = discord.File(io.BytesIO(banner), filename=BANNER_FILENAME) if banner else None
+        opener = self.tracker.build_prematch_embed(match, banner=banner is not None)
+        await (channel.send(embed=opener, file=file) if file else channel.send(embed=opener))
+        # A one-hour poll so the preview doesn't leave a long-running vote behind.
+        kickoff = match.starts_at or datetime.now(timezone.utc)
+        poll_now = kickoff - timedelta(minutes=30)
+        await self.tracker._send_prediction_poll_at(channel, match, poll_now)
+
+        t = self.tracker
+        await channel.send(embed=t.build_kickoff_embed(at(0, 0, 0)))
+        await channel.send(embed=t.build_key_event_embed(
+            ev("goal", 23, True, "Brian White", "Ryan Gauld"), at(23, 1, 0), score=score(1, 0)))
+        await channel.send(embed=t.build_key_event_embed(ev("yellow_card", 31, False, "Sample Player"), at(31, 1, 0)))
+        await channel.send(embed=t.build_halftime_embed(at(45, 1, 0, status="HT")))
+        await channel.send(embed=t.build_key_event_embed(
+            ev("goal", 58, False, "Sample Player"), at(58, 1, 1), score=score(1, 1)))
+        await channel.send(embed=t.build_key_event_embed(
+            ev("substitution", 66, True, "Jayden Nelson", "Ryan Gauld"), at(66, 1, 1)))
+        await channel.send(embed=t.build_key_event_embed(
+            ev("goal", 81, True, "Jayden Nelson", "Brian White"), at(81, 2, 1), score=score(2, 1)))
+        await channel.send(embed=t.build_final_embed(at(90, 2, 1, status="POST")))
 
     async def on_command_error(self, ctx: commands.Context, error: commands.CommandError) -> None:
         if isinstance(error, commands.MissingPermissions):
@@ -381,7 +458,7 @@ class WhitecapsBot(commands.Bot):
         if score_increased and not goal_from_events:
             self.tracker.last_score_post_time = datetime.now(timezone.utc)
             self.tracker.displayed_score = (score[0] or 0, score[1] or 0)
-            await destination.send(embed=self.tracker.build_score_embed(match))
+            await destination.send(embed=self.tracker.build_score_embed(match, previous=prev_score))
             self._log_goal_timing("score change, scorer not in feed yet")
 
         # Periodic score update every 15 minutes during live play so users
