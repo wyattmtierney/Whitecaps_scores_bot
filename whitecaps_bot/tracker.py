@@ -560,6 +560,7 @@ class MatchTracker:
             (f"{prefix}status", "Show current Whitecaps match status"),
             (f"{prefix}upcoming", "Show upcoming Whitecaps matches"),
             (f"{prefix}standings", "Show MLS standings"),
+            (f"{prefix}preview", "Post sample match posts here (server managers)"),
             (f"{prefix}help", "Show this help message"),
         ]
 
@@ -650,10 +651,13 @@ class MatchTracker:
         return False
 
     async def _send_prediction_poll(self, destination, match: MatchState) -> None:
+        await self._send_prediction_poll_at(destination, match, None)
+
+    async def _send_prediction_poll_at(self, destination, match: MatchState, now: datetime | None) -> None:
         """Post the prediction poll; a failure (e.g. no Send Polls permission)
         must never stop the thread from working."""
         try:
-            await destination.send(poll=self.build_prediction_poll(match))
+            await destination.send(poll=self.build_prediction_poll(match, now=now))
         except (discord.HTTPException, ValueError, TypeError) as exc:
             logger.warning("Prediction poll not posted: %s", exc)
 

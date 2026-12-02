@@ -132,3 +132,44 @@ def test_poll_failure_does_not_break_thread():
             raise discord.HTTPException(type("R", (), {"status": 403, "reason": "Forbidden"})(), "Missing Permissions")
 
     asyncio.run(MatchTracker()._send_prediction_poll(NoPolls(), _match()))
+
+
+def test_preview_posts_every_post_type_in_order(monkeypatch):
+    from whitecaps_bot import bot as bot_module
+    from whitecaps_bot.config import Settings
+
+    async def fake_banner(match):
+        return banner.compose(match, None, None)
+
+    monkeypatch.setattr(bot_module, "render_banner", fake_banner)
+
+    class Channel:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, content=None, **kwargs):
+            self.sent.append((content, kwargs))
+
+    settings = Settings(
+        discord_token="x", discord_guild_id=None, channel_id=None, forum_channel_id=None,
+        api_football_key=None, espn_team_id="9727", espn_team_name="Vancouver Whitecaps",
+        whitecaps_team_id=1603, poll_interval_seconds=30,
+    )
+    channel = Channel()
+    for match in (_match(), _match(home="Real Salt Lake", away="Vancouver Whitecaps")):
+        channel.sent.clear()
+        asyncio.run(bot_module.WhitecapsBot(settings).post_preview(channel, match))
+        assert channel.sent[0][0].startswith("**Preview")
+        opener = channel.sent[1][1]
+        assert opener["file"].filename == BANNER_FILENAME
+        poll = channel.sent[2][1]["poll"]
+        assert poll.duration == timedelta(hours=1)
+        titles = [kw["embed"].title for _, kw in channel.sent[3:]]
+        assert titles[0].startswith("▶")
+        assert titles[1] == "⚽ GOOOAL! Whitecaps lead 1–0"
+        assert "Yellow card" in titles[2]
+        assert titles[3].startswith("⏸") and "Whitecaps lead 1–0" in titles[3]
+        assert titles[4].endswith("score. Level at 1–1")
+        assert "Substitution" in titles[5]
+        assert titles[6] == "⚽ GOOOAL! Whitecaps lead 2–1"
+        assert titles[7] == "\U0001f3c1 Full time. Whitecaps win 2–1"
