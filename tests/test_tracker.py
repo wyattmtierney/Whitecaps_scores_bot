@@ -108,7 +108,7 @@ def test_build_card_embed_yellow():
         player_name="Ranko Veselinovic", card_type="Yellow Card",
     )
     embed = MatchTracker.build_card_embed(card)
-    assert "Yellow Card" in embed.title
+    assert "Yellow card" in embed.title
     assert "Ranko Veselinovic" in embed.description
     assert embed.color.value == 0xFFCC00
 
@@ -119,7 +119,7 @@ def test_build_card_embed_red():
         player_name="Jordan Morris", card_type="Red Card",
     )
     embed = MatchTracker.build_card_embed(card)
-    assert "Red Card" in embed.title
+    assert "Red card" in embed.title
     assert embed.color.value == 0xFF0000
 
 
@@ -129,10 +129,9 @@ def test_build_halftime_embed():
         short_status="HT", long_status="Half Time",
     )
     embed = MatchTracker.build_halftime_embed(match)
-    assert "Half Time" in embed.title
+    assert "Half time" in embed.title
     assert "Vancouver Whitecaps" in embed.description
-    assert "`1`" in embed.description
-    assert "`0`" in embed.description
+    assert "**1\u20130**" in embed.description
 
 
 def test_build_upcoming_embed():
@@ -210,8 +209,7 @@ def test_build_key_event_embed_goal():
     assert "GOOOAL" in embed.title
     assert "Brian White" in embed.description
     assert "Ryan Gauld" in embed.description
-    assert "`1`" in embed.description
-    assert "`0`" in embed.description
+    assert "**1\u20130**" in embed.description
 
 
 def test_build_key_event_embed_own_goal():
@@ -222,7 +220,7 @@ def test_build_key_event_embed_own_goal():
         player_name="Jordan Morris", detail="",
     )
     embed = MatchTracker.build_key_event_embed(event, match)
-    assert "Own Goal" in embed.title
+    assert "Own goal" in embed.title
     assert "Jordan Morris" in embed.description
 
 
@@ -234,7 +232,7 @@ def test_build_key_event_embed_yellow_card():
         player_name="Ranko Veselinovic", detail="",
     )
     embed = MatchTracker.build_key_event_embed(event, match)
-    assert "Yellow Card" in embed.title
+    assert "Yellow card" in embed.title
     assert "Ranko Veselinovic" in embed.description
     assert embed.color.value == 0xFFCC00
 
@@ -247,7 +245,7 @@ def test_build_key_event_embed_red_card():
         player_name="Jordan Morris", detail="",
     )
     embed = MatchTracker.build_key_event_embed(event, match)
-    assert "Red Card" in embed.title
+    assert "Red card" in embed.title
     assert embed.color.value == 0xFF0000
 
 
@@ -272,7 +270,7 @@ def test_build_key_event_embed_penalty_miss():
         player_name="Raul Ruidiaz", detail="",
     )
     embed = MatchTracker.build_key_event_embed(event, match)
-    assert "Penalty Missed" in embed.title
+    assert "Penalty missed" in embed.title
     assert "Raul Ruidiaz" in embed.description
 
 

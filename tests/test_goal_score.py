@@ -70,7 +70,7 @@ def _bot():
 
 
 def _goal_posts(thread):
-    titles = ("GOOOAL", "Own Goal")
+    titles = ("GOOOAL", "Own goal", " score")
     return [e for e in thread.sent if e is not None and any(t in (e.title or "") for t in titles)]
 
 
@@ -92,8 +92,8 @@ def test_goal_feed_ahead_of_scoreboard_posts_correct_score():
     thread = _run(scenario())
     goals = _goal_posts(thread)
     assert len(goals) == 1, "scoreboard catching up must not post a second goal"
-    assert "`0` — `1`" in goals[0].description
-    assert "`0` — `0`" not in goals[0].description
+    assert "**0–1**" in goals[0].description
+    assert "**0–0**" not in goals[0].description
 
 
 def test_scoreboard_already_updated_uses_it():
@@ -104,7 +104,7 @@ def test_scoreboard_already_updated_uses_it():
         return thread
 
     goals = _goal_posts(_run(scenario()))
-    assert len(goals) == 1 and "`0` — `1`" in goals[0].description
+    assert len(goals) == 1 and "**0–1**" in goals[0].description
 
 
 def test_two_goals_in_one_poll_show_running_score():
@@ -116,8 +116,8 @@ def test_two_goals_in_one_poll_show_running_score():
         return thread
 
     goals = _goal_posts(_run(scenario()))
-    assert "`0` — `1`" in goals[0].description
-    assert "`1` — `1`" in goals[1].description
+    assert "**0–1**" in goals[0].description
+    assert "**1–1**" in goals[1].description
 
 
 def test_goal_after_var_disallowed_goal_follows_scoreboard_down():
@@ -134,7 +134,7 @@ def test_goal_after_var_disallowed_goal_follows_scoreboard_down():
         return thread
 
     goals = _goal_posts(_run(scenario()))
-    assert "`0` — `1`" in goals[-1].description, goals[-1].description
+    assert "**0–1**" in goals[-1].description, goals[-1].description
 
 
 def test_own_goal_waits_for_scoreboard():
@@ -151,7 +151,7 @@ def test_own_goal_waits_for_scoreboard():
     held, thread = _run(scenario())
     goals = _goal_posts(thread)
     assert held == 0, "own goal should wait while the scoreboard lags"
-    assert len(goals) == 1 and "`0` — `1`" in goals[0].description
+    assert len(goals) == 1 and "**0–1**" in goals[0].description
 
 
 def test_own_goal_posts_without_score_after_hold_limit():

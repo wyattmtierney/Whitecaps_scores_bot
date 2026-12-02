@@ -381,7 +381,7 @@ class WhitecapsBot(commands.Bot):
         if score_increased and not goal_from_events:
             self.tracker.last_score_post_time = datetime.now(timezone.utc)
             self.tracker.displayed_score = (score[0] or 0, score[1] or 0)
-            await destination.send(embed=self.tracker.build_score_embed(match))
+            await destination.send(embed=self.tracker.build_score_embed(match, previous=prev_score))
             self._log_goal_timing("score change, scorer not in feed yet")
 
         # Periodic score update every 15 minutes during live play so users

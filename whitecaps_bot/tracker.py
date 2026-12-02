@@ -81,6 +81,9 @@ LOSS_RED = 0xE74C3C
 DRAW_GRAY = 0x95A5A6
 YELLOW_CARD_COLOR = 0xFFCC00
 RED_CARD_COLOR = 0xFF0000
+FOOTER = "Data: ESPN"
+RED_CARD_LABEL = "\U0001f7e5 Red"
+YELLOW_CARD_LABEL = "\U0001f7e8 Yellow"
 
 # Short display names for MLS teams (keeps standings compact on mobile).
 _SHORT_NAMES: dict[str, str] = {
@@ -179,80 +182,124 @@ class MatchTracker:
             return f"{match.away_name} @ Vancouver Whitecaps - {date_text}"
         return f"Vancouver Whitecaps @ {match.home_name} - {date_text}"
 
+    # ── Embed design ────────────────────────────────────────────────────────
+    # One system for every post:
+    #   author line  = the minute, small, above the title (in-match posts only)
+    #   title        = the headline; when the score changed, the score is in it
+    #   description  = who, then the full scoreline in home–away order
+    #   colour       = how the Whitecaps stand for score posts (lead / level /
+    #                  trail), card colours for cards, navy for everything else
+    #   one emoji at most, at the start of the title, as the post-type marker
+    #   footer       = data source only; Discord shows the time
+
     @staticmethod
-    def build_prematch_embed(match: MatchState) -> discord.Embed:
-        """Build a match-day thread opening embed styled like official Whitecaps posts."""
-        if _is_whitecaps(match.home_name):
-            opp_name = match.away_name
-            opp_logo = match.away_logo
-            location = "HOME"
-        else:
-            opp_name = match.home_name
-            opp_logo = match.home_logo
-            location = "AWAY"
-
-        # Fallback: if the chosen logo is still the Whitecaps logo
-        # (e.g. name matching missed), pick the other one.
-        if not opp_logo or _is_whitecaps(opp_name):
-            opp_logo = match.away_logo if location == "AWAY" else match.home_logo
-
-        embed = discord.Embed(
-            title="\U0001f1e8\U0001f1e6  MATCH DAY",
-            description=(
-                f"**Vancouver Whitecaps FC**\n"
-                f"VS\n"
-                f"**{opp_name}**"
-            ),
-            color=WHITECAPS_BLUE,
-        )
-
-        if match.starts_at:
-            ts = int(match.starts_at.timestamp())
-            embed.add_field(
-                name="\u23f0  Kickoff",
-                value=f"<t:{ts}:F>\n<t:{ts}:R>",
-                inline=True,
-            )
-
-        if match.venue:
-            embed.add_field(name="\U0001f3df\ufe0f  Venue", value=match.venue, inline=True)
-
-        embed.add_field(name="\U0001f4cd  Location", value=location, inline=True)
-
-        if match.broadcasts:
-            embed.add_field(
-                name="\U0001f4fa  Broadcast",
-                value=" / ".join(match.broadcasts),
-                inline=False,
-            )
-
-        embed.add_field(
-            name="\u200b",
-            value="Drop your predictions and let's go! **#VWFC**",
-            inline=False,
-        )
-
-        if opp_logo:
-            embed.set_thumbnail(url=opp_logo)
-
-        embed.set_footer(text="\U0001f1e8\U0001f1e6 Vancouver Whitecaps FC \u2022 Data: ESPN")
+    def _finish(embed: discord.Embed, minute: int | None = None) -> discord.Embed:
+        if minute is not None:
+            embed.set_author(name=f"{minute}'")
+        embed.set_footer(text=FOOTER)
         embed.timestamp = datetime.now(timezone.utc)
         return embed
+
+    @staticmethod
+    def _wc_perspective(match: MatchState, score: tuple[int | None, int | None]) -> tuple[int, int] | None:
+        """(Whitecaps goals, opponent goals), or None if the score isn't known."""
+        home, away = score
+        if home is None or away is None:
+            return None
+        return (home, away) if _is_whitecaps(match.home_name) else (away, home)
+
+    @staticmethod
+    def _state_color(wc_opp: tuple[int, int] | None) -> int:
+        if wc_opp is None:
+            return WHITECAPS_BLUE
+        wc, opp = wc_opp
+        return WIN_GREEN if wc > opp else LOSS_RED if opp > wc else DRAW_GRAY
+
+    @staticmethod
+    def _state_phrase(wc_opp: tuple[int, int]) -> str:
+        wc, opp = wc_opp
+        if wc > opp:
+            return f"Whitecaps lead {wc}\u2013{opp}"
+        if opp > wc:
+            return f"Whitecaps trail {wc}\u2013{opp}"
+        return f"Level at {wc}\u2013{opp}"
+
+    @staticmethod
+    def _scoreline(match: MatchState, score: tuple[int | None, int | None] | None = None) -> str:
+        home, away = score if score is not None else (match.home_goals, match.away_goals)
+        if home is None or away is None:
+            return f"{match.home_name} vs {match.away_name}"
+        return f"{match.home_name} **{home}\u2013{away}** {match.away_name}"
+
+    @staticmethod
+    def _opponent(match: MatchState) -> str:
+        name = match.away_name if _is_whitecaps(match.home_name) else match.home_name
+        return _SHORT_NAMES.get(name, name)
+
+    @classmethod
+    def _goal_embed(
+        cls,
+        match: MatchState,
+        score: tuple[int | None, int | None] | None,
+        whitecaps_scored: bool | None,
+        who: str,
+        minute: int | None,
+        own_goal: bool = False,
+    ) -> discord.Embed:
+        """Shared layout for every goal post."""
+        wc_opp = cls._wc_perspective(match, score) if score is not None else None
+        if own_goal:
+            head = "Own goal"
+        elif whitecaps_scored is False:
+            head = f"{cls._opponent(match)} score"
+        else:
+            head = "\u26bd GOOOAL!"
+        if wc_opp is not None:
+            joiner = " " if head.endswith("!") else ". "
+            title = f"{head}{joiner}{cls._state_phrase(wc_opp)}"
+            body = f"{who}\n\n{cls._scoreline(match, score)}" if who else cls._scoreline(match, score)
+        else:
+            title = head
+            body = f"{who}\n\n_Score updating\u2026_" if who else "_Score updating\u2026_"
+        embed = discord.Embed(title=title, description=body, color=cls._state_color(wc_opp))
+        return cls._finish(embed, minute)
+
+    @staticmethod
+    def build_prematch_embed(match: MatchState) -> discord.Embed:
+        """Build the match-day thread opener."""
+        home = _is_whitecaps(match.home_name)
+        opp_name = match.away_name if home else match.home_name
+        opp_logo = match.away_logo if home else match.home_logo
+        # If name matching missed and we picked the Whitecaps logo, use the other one.
+        if not opp_logo or _is_whitecaps(opp_name):
+            opp_logo = match.home_logo if home else match.away_logo
+
+        title = f"Match day: Whitecaps vs {opp_name}" if home else f"Match day: Whitecaps at {opp_name}"
+        lines = []
+        if match.starts_at:
+            ts = int(match.starts_at.timestamp())
+            lines.append(f"Kickoff <t:{ts}:F>, <t:{ts}:R>")
+        if match.venue:
+            lines.append(match.venue)
+        if match.broadcasts:
+            lines.append(f"Watch on {' / '.join(match.broadcasts)}")
+        lines.append("")
+        lines.append("Drop your predictions below. **#VWFC**")
+
+        embed = discord.Embed(title=title, description="\n".join(lines), color=WHITECAPS_BLUE)
+        if opp_logo:
+            embed.set_thumbnail(url=opp_logo)
+        return MatchTracker._finish(embed)
 
     @staticmethod
     def build_kickoff_embed(match: MatchState) -> discord.Embed:
-        """Build a kickoff / match started embed."""
+        """Build the kickoff post."""
         embed = discord.Embed(
-            title="\U0001f7e2 Kickoff!",
-            description=(
-                f"**{match.home_name}** vs **{match.away_name}**\n"
-                f"The match is underway!"
-            ),
+            title="\u25b6\ufe0f Kickoff",
+            description=f"{match.home_name} vs {match.away_name} is underway.",
             color=WHITECAPS_BLUE,
         )
-        embed.set_footer(text="\U0001f1e8\U0001f1e6 Vancouver Whitecaps FC \u2022 Data: ESPN")
-        embed.timestamp = datetime.now(timezone.utc)
-        return embed
+        return MatchTracker._finish(embed)
 
     @staticmethod
     def build_key_event_embed(
@@ -263,228 +310,140 @@ class MatchTracker:
         """Build an embed for any key event type.
 
         ``score`` overrides the scoreboard for goal posts: a (home, away) tuple,
-        or None to leave the score line out because it isn't known yet.
+        or None to leave the score out because it isn't known yet.
         """
         if score is ...:
             score = (match.home_goals, match.away_goals)
-        if score is None:
-            score_line = "\n\n_Score updating…_"
-        else:
-            score_line = (
-                f"\n\n**{match.home_name}** `{score[0]}` \u2014 "
-                f"`{score[1]}` **{match.away_name}**"
+
+        if event.event_type in ("goal", "penalty_goal", "own_goal"):
+            who = f"**{event.player_name}**"
+            if event.event_type == "penalty_goal":
+                who += " (penalty)"
+            if event.event_type == "own_goal":
+                who += f" ({event.team_name})"
+            elif event.detail:
+                who += f"\nAssist: {event.detail}"
+            whitecaps_scored = None if event.event_type == "own_goal" else _is_whitecaps(event.team_name)
+            return MatchTracker._goal_embed(
+                match, score, whitecaps_scored, who, event.elapsed,
+                own_goal=event.event_type == "own_goal",
             )
-        minute = f"{event.elapsed}'" if event.elapsed is not None else "?"
 
-        if event.event_type in ("goal", "penalty_goal"):
-            is_wc_home = _is_whitecaps(match.home_name)
-            home_g, away_g = score if score is not None else (None, None)
-            wc_goals = home_g if is_wc_home else away_g
-            opp_goals = away_g if is_wc_home else home_g
-            if wc_goals is not None and opp_goals is not None:
-                color = WIN_GREEN if wc_goals > opp_goals else LOSS_RED if opp_goals > wc_goals else WHITECAPS_TEAL
-            else:
-                color = WHITECAPS_TEAL
-            prefix = "\u26bd\u26bd\u26bd"
-            label = "Penalty GOOOAL!" if event.event_type == "penalty_goal" else "GOOOAL!"
-            embed = discord.Embed(title=f"{prefix} {label}", color=color)
-            desc = f"**{event.player_name}** ({event.team_name})"
-            if event.detail:
-                desc += f"\nAssist: **{event.detail}**"
-            desc += score_line
-            embed.description = desc
-            embed.add_field(name="Minute", value=minute, inline=True)
-
-        elif event.event_type == "own_goal":
+        team = _SHORT_NAMES.get(event.team_name, event.team_name)
+        if event.event_type == "penalty_miss":
             embed = discord.Embed(
-                title="\u26bd Own Goal",
-                description=f"**{event.player_name}** ({event.team_name}){score_line}",
-                color=WHITECAPS_TEAL,
-            )
-            embed.add_field(name="Minute", value=minute, inline=True)
-
-        elif event.event_type == "penalty_miss":
-            embed = discord.Embed(
-                title="\u274c Penalty Missed",
-                description=f"**{event.player_name}** ({event.team_name})",
-                color=WHITECAPS_TEAL,
-            )
-            embed.add_field(name="Minute", value=minute, inline=True)
-
-        elif event.event_type == "red_card":
-            embed = discord.Embed(
-                title=f"\U0001f7e5 Red Card \u2014 {event.team_name}",
+                title=f"\u274c Penalty missed, {team}",
                 description=f"**{event.player_name}**",
-                color=RED_CARD_COLOR,
+                color=WHITECAPS_BLUE,
             )
-            embed.add_field(name="\u23f1\ufe0f  Minute", value=minute, inline=True)
-
-        elif event.event_type == "yellow_card":
+        elif event.event_type in ("red_card", "yellow_card"):
+            red = event.event_type == "red_card"
             embed = discord.Embed(
-                title=f"\U0001f7e8 Yellow Card \u2014 {event.team_name}",
+                title=f"{RED_CARD_LABEL if red else YELLOW_CARD_LABEL} card, {team}",
                 description=f"**{event.player_name}**",
-                color=YELLOW_CARD_COLOR,
+                color=RED_CARD_COLOR if red else YELLOW_CARD_COLOR,
             )
-            embed.add_field(name="\u23f1\ufe0f  Minute", value=minute, inline=True)
-
         elif event.event_type == "substitution":
-            embed = discord.Embed(
-                title=f"\U0001f504 Substitution \u2014 {event.team_name}",
-                color=WHITECAPS_TEAL,
-            )
-            embed.description = (
-                f"\U0001f7e2 **ON:** {event.player_name}\n"
-                f"\U0001f534 **OFF:** {event.detail}"
-            )
-            embed.add_field(name="\u23f1\ufe0f  Minute", value=minute, inline=True)
-
+            embed = MatchTracker._sub_body(team, event.player_name, event.detail)
         elif event.event_type == "var":
             embed = discord.Embed(
-                title=f"\U0001f4fa VAR Review \u2014 {event.team_name}",
+                title=f"\U0001f4fa VAR check, {team}",
                 description=event.text or "Video review in progress",
                 color=WHITECAPS_BLUE,
             )
-            embed.add_field(name="\u23f1\ufe0f  Minute", value=minute, inline=True)
-
         else:
             embed = discord.Embed(
-                title=f"\U0001f4cb {event.event_type.replace('_', ' ').title()} \u2014 {event.team_name}",
+                title=f"{event.event_type.replace('_', ' ').capitalize()}, {team}",
                 description=event.text,
                 color=WHITECAPS_BLUE,
             )
-            embed.add_field(name="\u23f1\ufe0f  Minute", value=minute, inline=True)
+        return MatchTracker._finish(embed, event.elapsed)
 
-        embed.set_footer(text="\U0001f1e8\U0001f1e6 Vancouver Whitecaps FC \u2022 Data: ESPN")
-        embed.timestamp = datetime.now(timezone.utc)
-        return embed
+    @staticmethod
+    def _sub_body(team: str, player_on: str, player_off: str) -> discord.Embed:
+        return discord.Embed(
+            title=f"\U0001f501 Substitution, {team}",
+            description=f"On: **{player_on}**\nOff: {player_off}",
+            color=WHITECAPS_BLUE,
+        )
 
     @staticmethod
     def build_live_score_embed(match: MatchState) -> discord.Embed:
-        """Build a periodic live score update embed (not a goal announcement)."""
-        minute = f"{match.elapsed}'" if match.elapsed is not None else "-"
-
-        is_wc_home = _is_whitecaps(match.home_name)
-        wc_goals = match.home_goals if is_wc_home else match.away_goals
-        opp_goals = match.away_goals if is_wc_home else match.home_goals
-
-        if wc_goals is not None and opp_goals is not None:
-            color = WIN_GREEN if wc_goals > opp_goals else LOSS_RED if opp_goals > wc_goals else WHITECAPS_TEAL
-        else:
-            color = WHITECAPS_TEAL
-
+        """Periodic score check-in during live play (not a goal announcement)."""
+        wc_opp = MatchTracker._wc_perspective(match, (match.home_goals, match.away_goals))
+        title = MatchTracker._state_phrase(wc_opp) if wc_opp else "Score check"
         embed = discord.Embed(
-            title="\U0001f4ca Live Score",
-            color=color,
+            title=title,
+            description=MatchTracker._scoreline(match),
+            color=MatchTracker._state_color(wc_opp),
         )
-        embed.description = (
-            f"**{match.home_name}** `{match.home_goals}` \u2014 "
-            f"`{match.away_goals}` **{match.away_name}**"
-        )
-        embed.add_field(name="Minute", value=minute, inline=True)
-        embed.add_field(name="Status", value=match.long_status or match.short_status, inline=True)
-        embed.set_footer(text="\U0001f1e8\U0001f1e6 Vancouver Whitecaps FC \u2022 Data: ESPN")
-        embed.timestamp = datetime.now(timezone.utc)
-        return embed
+        return MatchTracker._finish(embed, match.elapsed)
 
     @staticmethod
-    def build_score_embed(match: MatchState) -> discord.Embed:
-        """Build a prominent goal alert embed."""
-        minute = f"{match.elapsed}'" if match.elapsed is not None else "-"
-
-        is_wc_home = _is_whitecaps(match.home_name)
-        wc_goals = match.home_goals if is_wc_home else match.away_goals
-        opp_goals = match.away_goals if is_wc_home else match.home_goals
-
-        if wc_goals is not None and opp_goals is not None:
-            color = WIN_GREEN if wc_goals > opp_goals else LOSS_RED if opp_goals > wc_goals else WHITECAPS_TEAL
-        else:
-            color = WHITECAPS_TEAL
-
-        embed = discord.Embed(
-            title="\u26bd\u26bd\u26bd GOOOAL!",
-            color=color,
+    def build_score_embed(
+        match: MatchState,
+        previous: tuple[int | None, int | None] | None = None,
+    ) -> discord.Embed:
+        """Goal post when the scoreboard moved but the goal feed has no scorer yet."""
+        whitecaps_scored = None
+        if previous is not None:
+            before = MatchTracker._wc_perspective(match, previous)
+            after = MatchTracker._wc_perspective(match, (match.home_goals, match.away_goals))
+            if before and after:
+                whitecaps_scored = after[0] > before[0]
+        return MatchTracker._goal_embed(
+            match, (match.home_goals, match.away_goals), whitecaps_scored,
+            "_Scorer to follow_", match.elapsed,
         )
-        embed.description = (
-            f"**{match.home_name}** `{match.home_goals}` \u2014 "
-            f"`{match.away_goals}` **{match.away_name}**"
-        )
-        embed.add_field(name="Minute", value=minute, inline=True)
-        embed.add_field(name="Status", value=match.long_status or match.short_status, inline=True)
-        embed.set_footer(text="\U0001f1e8\U0001f1e6 Vancouver Whitecaps FC \u2022 Data: ESPN")
-        embed.timestamp = datetime.now(timezone.utc)
-        return embed
 
     @staticmethod
     def build_sub_embed(sub: SubstitutionEvent) -> discord.Embed:
         """Build a substitution alert embed."""
-        minute = f"{sub.elapsed}'" if sub.elapsed is not None else "?"
-        embed = discord.Embed(
-            title=f"\U0001f504 Substitution \u2014 {sub.team_name}",
-            color=WHITECAPS_TEAL,
-        )
-        embed.description = (
-            f"\U0001f7e2 **ON:** {sub.player_in}\n"
-            f"\U0001f534 **OFF:** {sub.player_out}"
-        )
-        embed.add_field(name="\u23f1\ufe0f  Minute", value=minute, inline=True)
-        embed.set_footer(text="\U0001f1e8\U0001f1e6 Vancouver Whitecaps FC \u2022 Data: ESPN")
-        embed.timestamp = datetime.now(timezone.utc)
-        return embed
+        team = _SHORT_NAMES.get(sub.team_name, sub.team_name)
+        return MatchTracker._finish(MatchTracker._sub_body(team, sub.player_in, sub.player_out), sub.elapsed)
 
     @staticmethod
     def build_final_embed(match: MatchState) -> discord.Embed:
-        """Build a full time embed."""
-        is_wc_home = _is_whitecaps(match.home_name)
-        wc_goals = match.home_goals if is_wc_home else match.away_goals
-        opp_goals = match.away_goals if is_wc_home else match.home_goals
-        if wc_goals is not None and opp_goals is not None:
-            color = WIN_GREEN if wc_goals > opp_goals else LOSS_RED if opp_goals > wc_goals else DRAW_GRAY
+        """Build the full time post."""
+        wc_opp = MatchTracker._wc_perspective(match, (match.home_goals, match.away_goals))
+        if wc_opp is None:
+            verdict = "Full time"
         else:
-            color = DRAW_GRAY
+            wc, opp = wc_opp
+            result = "Whitecaps win" if wc > opp else "Whitecaps lose" if opp > wc else "Draw"
+            verdict = f"Full time. {result} {wc}\u2013{opp}"
         embed = discord.Embed(
-            title="\u2705 Full Time",
-            description=(
-                f"**{match.home_name}** `{match.home_goals}` \u2014 "
-                f"`{match.away_goals}` **{match.away_name}**"
-            ),
-            color=color,
+            title=f"\U0001f3c1 {verdict}",
+            description=MatchTracker._scoreline(match),
+            color=MatchTracker._state_color(wc_opp),
         )
-        embed.set_footer(text="\U0001f1e8\U0001f1e6 Vancouver Whitecaps FC \u2022 Data: ESPN")
-        embed.timestamp = datetime.now(timezone.utc)
-        return embed
+        return MatchTracker._finish(embed)
 
     @staticmethod
     def build_card_embed(card: CardEvent) -> discord.Embed:
         """Build a yellow/red card alert embed."""
-        minute = f"{card.elapsed}'" if card.elapsed is not None else "?"
-        is_red = card.card_type == "Red Card"
-        emoji = "\U0001f7e5" if is_red else "\U0001f7e8"
-        color = RED_CARD_COLOR if is_red else YELLOW_CARD_COLOR
-
+        red = card.card_type == "Red Card"
+        team = _SHORT_NAMES.get(card.team_name, card.team_name)
         embed = discord.Embed(
-            title=f"{emoji} {card.card_type} \u2014 {card.team_name}",
+            title=f"{RED_CARD_LABEL if red else YELLOW_CARD_LABEL} card, {team}",
             description=f"**{card.player_name}**",
-            color=color,
+            color=RED_CARD_COLOR if red else YELLOW_CARD_COLOR,
         )
-        embed.add_field(name="\u23f1\ufe0f  Minute", value=minute, inline=True)
-        embed.set_footer(text="\U0001f1e8\U0001f1e6 Vancouver Whitecaps FC \u2022 Data: ESPN")
-        embed.timestamp = datetime.now(timezone.utc)
-        return embed
+        return MatchTracker._finish(embed, card.elapsed)
 
     @staticmethod
     def build_halftime_embed(match: MatchState) -> discord.Embed:
-        """Build a half-time score embed."""
+        """Build the half time post."""
+        wc_opp = MatchTracker._wc_perspective(match, (match.home_goals, match.away_goals))
+        title = "\u23f8\ufe0f Half time"
+        if wc_opp is not None:
+            title += f". {MatchTracker._state_phrase(wc_opp)}"
         embed = discord.Embed(
-            title="\u23f8\ufe0f Half Time",
-            description=(
-                f"**{match.home_name}** `{match.home_goals}` \u2014 "
-                f"`{match.away_goals}` **{match.away_name}**"
-            ),
+            title=title,
+            description=MatchTracker._scoreline(match),
             color=WHITECAPS_BLUE,
         )
-        embed.set_footer(text="\U0001f1e8\U0001f1e6 Vancouver Whitecaps FC \u2022 Data: ESPN")
-        embed.timestamp = datetime.now(timezone.utc)
-        return embed
+        return MatchTracker._finish(embed)
 
     @staticmethod
     def build_upcoming_embed(matches: list[MatchState]) -> discord.Embed:
@@ -516,7 +475,7 @@ class MatchTracker:
             lines.append("\n".join(parts))
 
         embed.description = "\n\n".join(lines) if lines else "No upcoming matches found."
-        embed.set_footer(text="\U0001f1e8\U0001f1e6 Vancouver Whitecaps FC \u2022 Data: ESPN")
+        embed.set_footer(text=FOOTER)
         embed.timestamp = datetime.now(timezone.utc)
         return embed
 
@@ -542,7 +501,7 @@ class MatchTracker:
             )
 
         embed.description = f"```\n{chr(10).join(lines)}\n```"
-        embed.set_footer(text="\U0001f1e8\U0001f1e6 Vancouver Whitecaps FC \u2022 Data: ESPN")
+        embed.set_footer(text=FOOTER)
         embed.timestamp = datetime.now(timezone.utc)
         return embed
 
@@ -570,7 +529,7 @@ class MatchTracker:
             lines.append("\n".join(parts))
 
         embed.description = "\n\n".join(lines)
-        embed.set_footer(text="\U0001f1e8\U0001f1e6 Vancouver Whitecaps FC \u2022 Data: ESPN")
+        embed.set_footer(text=FOOTER)
         embed.timestamp = datetime.now(timezone.utc)
         return embed
 
