@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import aiohttp
 
-from whitecaps_bot.apifootball import ApiFootballClient, KeyEvent, MatchState, StandingsEntry
+from whitecaps_bot.apifootball import ApiFootballClient, KeyEvent, MatchFacts, MatchState, StandingsEntry, TeamLineup
 from whitecaps_bot.espn import EspnClient
 
 _NETWORK_ERRORS = (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError)
@@ -102,6 +102,16 @@ class ScoreProvider:
             return None
 
         return await self.api_football.get_current_or_next_whitecaps_fixture(team_id)
+
+    async def get_lineups(self) -> list[TeamLineup]:
+        """Lineups for the current ESPN fixture; [] if ESPN isn't the source or has none yet."""
+        if not self._last_espn_event_id or not self._last_fixture_from_espn:
+            return []
+        return await self.espn.get_lineups(self._last_espn_event_id, timeout=LIVE_REQUEST_TIMEOUT)
+
+    async def get_match_facts(self, match: MatchState) -> MatchFacts:
+        """Head-to-head, odds and availability for an ESPN fixture."""
+        return await self.espn.get_match_facts(str(match.fixture_id), timeout=LIVE_REQUEST_TIMEOUT)
 
     async def get_upcoming_fixtures(self) -> list[MatchState]:
         return await self.espn.get_upcoming_fixtures()

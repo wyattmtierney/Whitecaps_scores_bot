@@ -155,16 +155,31 @@ def test_preview_posts_every_post_type_in_order(monkeypatch):
         api_football_key=None, espn_team_id="9727", espn_team_name="Vancouver Whitecaps",
         whitecaps_team_id=1603, poll_interval_seconds=30,
     )
+    from whitecaps_bot.apifootball import MatchFacts
+
+    class NoFactsApi:
+        async def get_match_facts(self, match):
+            return MatchFacts()
+
     channel = Channel()
     for match in (_match(), _match(home="Real Salt Lake", away="Vancouver Whitecaps")):
         channel.sent.clear()
-        asyncio.run(bot_module.WhitecapsBot(settings).post_preview(channel, match))
-        assert channel.sent[0][0].startswith("**Preview")
-        opener = channel.sent[1][1]
+        bot = bot_module.WhitecapsBot(settings)
+        bot.api = NoFactsApi()
+        asyncio.run(bot.post_preview(channel, match))
+        sent = list(channel.sent)
+        assert sent.pop(0)[0].startswith("**Preview")
+        opener = sent.pop(0)[1]
         assert opener["file"].filename == BANNER_FILENAME
-        poll = channel.sent[2][1]["poll"]
+        poll = sent.pop(0)[1]["poll"]
         assert poll.duration == timedelta(hours=1)
-        titles = [kw["embed"].title for _, kw in channel.sent[3:]]
+        # ESPN had nothing, so the preview says so and shows sample facts.
+        assert "ESPN has no head-to-head" in sent.pop(0)[0]
+        assert sent.pop(0)[1]["embed"].title == "\U0001f4ca Before kickoff"
+        lineup = sent.pop(0)[1]
+        assert [f.filename for f in lineup["files"]] == ["lineup-whitecaps.png", "lineup-opponent.png"]
+        assert lineup["embeds"][0].title == "\U0001f4cb Starting XI"
+        titles = [kw["embed"].title for _, kw in sent]
         assert titles[0].startswith("▶")
         assert titles[1] == "⚽ GOOOAL! Whitecaps lead 1–0"
         assert "Yellow card" in titles[2]
