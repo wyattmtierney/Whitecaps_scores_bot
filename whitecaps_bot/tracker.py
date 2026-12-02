@@ -130,11 +130,34 @@ def _is_whitecaps(name: str) -> bool:
     return "whitecaps" in name.lower() or "vancouver" in name.lower()
 
 
+def _team_side(team_name: str, match: MatchState) -> str | None:
+    """Return "home" or "away" for an event's team name, or None if unclear."""
+    name = (team_name or "").casefold().strip()
+    if not name:
+        return None
+    if name == (match.home_name or "").casefold().strip():
+        return "home"
+    if name == (match.away_name or "").casefold().strip():
+        return "away"
+    if _is_whitecaps(name):
+        if _is_whitecaps(match.home_name or "") and not _is_whitecaps(match.away_name or ""):
+            return "home"
+        if _is_whitecaps(match.away_name or "") and not _is_whitecaps(match.home_name or ""):
+            return "away"
+    return None
+
+
 class MatchTracker:
     def __init__(self):
         self.current_fixture_id: int | None = None
         self.current_starts_at: datetime | None = None
         self.match_thread_id: int | None = None
+        # Score shown in the last goal post. ESPN's event feed can list a goal
+        # before its scoreboard counts it, so goal posts build on this rather
+        # than trusting whatever the scoreboard says at that moment.
+        self.displayed_score: tuple[int, int] = (0, 0)
+        # Own goals the scoreboard hasn't caught up to yet: dedupe key -> first seen.
+        self.held_goal_since: dict[str, datetime] = {}
         self.last_score: tuple[int | None, int | None] | None = None
         self.last_state: str | None = None
         self.last_score_post_time: datetime | None = None
@@ -232,14 +255,32 @@ class MatchTracker:
         return embed
 
     @staticmethod
-    def build_key_event_embed(event: KeyEvent, match: MatchState) -> discord.Embed:
-        """Build an embed for any key event type."""
+    def build_key_event_embed(
+        event: KeyEvent,
+        match: MatchState,
+        score: tuple[int, int] | None | object = ...,
+    ) -> discord.Embed:
+        """Build an embed for any key event type.
+
+        ``score`` overrides the scoreboard for goal posts: a (home, away) tuple,
+        or None to leave the score line out because it isn't known yet.
+        """
+        if score is ...:
+            score = (match.home_goals, match.away_goals)
+        if score is None:
+            score_line = "\n\n_Score updating…_"
+        else:
+            score_line = (
+                f"\n\n**{match.home_name}** `{score[0]}` \u2014 "
+                f"`{score[1]}` **{match.away_name}**"
+            )
         minute = f"{event.elapsed}'" if event.elapsed is not None else "?"
 
         if event.event_type in ("goal", "penalty_goal"):
             is_wc_home = _is_whitecaps(match.home_name)
-            wc_goals = match.home_goals if is_wc_home else match.away_goals
-            opp_goals = match.away_goals if is_wc_home else match.home_goals
+            home_g, away_g = score if score is not None else (None, None)
+            wc_goals = home_g if is_wc_home else away_g
+            opp_goals = away_g if is_wc_home else home_g
             if wc_goals is not None and opp_goals is not None:
                 color = WIN_GREEN if wc_goals > opp_goals else LOSS_RED if opp_goals > wc_goals else WHITECAPS_TEAL
             else:
@@ -250,21 +291,14 @@ class MatchTracker:
             desc = f"**{event.player_name}** ({event.team_name})"
             if event.detail:
                 desc += f"\nAssist: **{event.detail}**"
-            desc += (
-                f"\n\n**{match.home_name}** `{match.home_goals}` \u2014 "
-                f"`{match.away_goals}` **{match.away_name}**"
-            )
+            desc += score_line
             embed.description = desc
             embed.add_field(name="Minute", value=minute, inline=True)
 
         elif event.event_type == "own_goal":
             embed = discord.Embed(
                 title="\u26bd Own Goal",
-                description=(
-                    f"**{event.player_name}** ({event.team_name})\n\n"
-                    f"**{match.home_name}** `{match.home_goals}` \u2014 "
-                    f"`{match.away_goals}` **{match.away_name}**"
-                ),
+                description=f"**{event.player_name}** ({event.team_name}){score_line}",
                 color=WHITECAPS_TEAL,
             )
             embed.add_field(name="Minute", value=minute, inline=True)
@@ -568,6 +602,32 @@ class MatchTracker:
         self.halftime_posted = False
         self.fulltime_posted = False
         self.match_thread_id = None
+        self.displayed_score = (0, 0)
+        self.held_goal_since.clear()
+
+    def goal_score(self, event: KeyEvent, match: MatchState) -> tuple[int, int] | None:
+        """Score to show on a goal post, or None if it can't be known yet.
+
+        Uses the scoreboard when it is already ahead of the last posted score.
+        Otherwise adds this goal to the last posted score for the scorer's
+        team. Own goals return None while the scoreboard lags, because ESPN
+        doesn't reliably say which team an own goal counts for.
+        """
+        board = (match.home_goals or 0, match.away_goals or 0)
+        shown = self.displayed_score
+        if sum(board) < sum(shown):
+            # A goal was taken back (VAR); follow the scoreboard down.
+            shown = board
+        side = None
+        if event.event_type in ("goal", "penalty_goal"):
+            side = _team_side(event.team_name, match)
+        if side is not None:
+            candidate = (shown[0] + 1, shown[1]) if side == "home" else (shown[0], shown[1] + 1)
+            if sum(board) <= sum(shown) or (candidate[0] <= board[0] and candidate[1] <= board[1]):
+                return candidate
+        if sum(board) > sum(shown):
+            return board
+        return None
 
     def should_create_thread(self, match: MatchState) -> bool:
         """Check if we should create a thread for this match right now."""
