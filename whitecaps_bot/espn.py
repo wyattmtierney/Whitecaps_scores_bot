@@ -249,7 +249,22 @@ class EspnClient:
             broadcasts=tuple(broadcasts),
             home_logo=home_logo,
             away_logo=away_logo,
+            home_color=str(home_team.get("color") or ""),
+            away_color=str(away_team.get("color") or ""),
+            home_alt_color=str(home_team.get("alternateColor") or ""),
+            away_alt_color=str(away_team.get("alternateColor") or ""),
+            headline=self._competition_headline(comp),
+            home_abbr=str(home_team.get("abbreviation") or ""),
+            away_abbr=str(away_team.get("abbreviation") or ""),
         )
+
+    @staticmethod
+    def _competition_headline(comp: dict[str, Any]) -> str:
+        """Round name ESPN attaches to cup and playoff matches, if any."""
+        for note in comp.get("notes") or []:
+            if isinstance(note, dict) and note.get("headline"):
+                return str(note["headline"]).strip()
+        return ""
 
     async def get_current_or_next_whitecaps_fixture(
         self, timeout: float | None = None

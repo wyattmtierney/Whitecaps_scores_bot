@@ -1,0 +1,134 @@
+"""Match-day opener: banner image, prediction poll, copy."""
+import asyncio
+import io
+from datetime import datetime, timedelta, timezone
+
+from PIL import Image
+
+from whitecaps_bot import banner
+from whitecaps_bot.apifootball import MatchState
+from whitecaps_bot.tracker import BANNER_FILENAME, MatchTracker
+
+KICKOFF = datetime(2026, 12, 6, 3, 30, tzinfo=timezone.utc)
+
+
+def _match(home="Vancouver Whitecaps", away="Seattle Sounders FC", **kw):
+    base = dict(
+        fixture_id=1, home_name=home, away_name=away, home_goals=None, away_goals=None,
+        elapsed=None, short_status="PRE", long_status="", starts_at=KICKOFF,
+        venue="BC Place", broadcasts=("Apple TV",),
+        home_logo="https://example.test/van.png", away_logo="https://example.test/sea.png",
+        home_color="00245d", away_color="5d9741", headline="Western Conference Semifinal",
+    )
+    base.update(kw)
+    return MatchState(**base)
+
+
+def _png(color=(200, 30, 60, 255)):
+    img = Image.new("RGBA", (500, 500), (0, 0, 0, 0))
+    img.paste(color, (100, 100, 400, 400))
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()
+
+
+def test_banner_is_a_1200x600_png_with_and_without_crests():
+    for crests in ((_png(), _png()), (None, None), (b"not a png", None)):
+        img = Image.open(io.BytesIO(banner.compose(_match(), *crests)))
+        assert img.format == "PNG" and img.size == (1200, 600)
+
+
+def test_banner_halves_use_navy_and_opponent_colour():
+    img = Image.open(io.BytesIO(banner.compose(_match(), None, None))).convert("RGB")
+    assert img.getpixel((40, 150)) == banner.NAVY            # Whitecaps side
+    assert img.getpixel((1160, 150)) == (0x5D, 0x97, 0x41)   # Seattle green
+
+
+def test_whitecaps_stay_on_the_left_when_away():
+    away = _match(home="Real Salt Lake", away="Vancouver Whitecaps", home_color="b30838", away_color="00245d")
+    img = Image.open(io.BytesIO(banner.compose(away, None, None))).convert("RGB")
+    assert img.getpixel((40, 150)) == banner.NAVY
+    assert img.getpixel((1160, 150)) == (0xB3, 0x08, 0x38)
+
+
+def test_opponent_colour_avoids_navy_and_pale_colours():
+    # A navy-ish opponent falls back to its alternate colour.
+    assert banner.opponent_color("002a5c", "e31b23") == (0xE3, 0x1B, 0x23)
+    # White gets darkened so white text still reads.
+    assert banner._luma(banner.opponent_color("ffffff", "")) < 0.6
+    # Nothing usable: neutral grey.
+    assert banner.opponent_color("", "") == banner.FALLBACK_OPP
+
+
+def test_render_banner_survives_crest_download_failure(monkeypatch):
+    async def boom(session, url):
+        return None
+
+    monkeypatch.setattr(banner, "_fetch", boom)
+    png = asyncio.run(banner.render_banner(_match()))
+    assert png and Image.open(io.BytesIO(png)).size == (1200, 600)
+
+
+def test_render_banner_returns_none_instead_of_raising(monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("font missing")
+
+    async def no_crest(session, url):
+        return None
+
+    monkeypatch.setattr(banner, "_fetch", no_crest)
+    monkeypatch.setattr(banner, "compose", broken)
+    assert asyncio.run(banner.render_banner(_match())) is None
+
+
+def test_opener_uses_banner_and_round_name():
+    embed = MatchTracker.build_prematch_embed(_match(), banner=True)
+    assert embed.image.url == f"attachment://{BANNER_FILENAME}"
+    # Forum list previews use the thumbnail; keep the opponent crest there.
+    assert embed.thumbnail.url == "https://example.test/sea.png"
+    assert not embed.author.name  # the banner shows the round name
+    assert embed.description.startswith("Home at BC Place. Scarves up.")
+
+
+def test_round_name_shown_in_text_when_banner_missing():
+    embed = MatchTracker.build_prematch_embed(_match(), banner=False)
+    assert embed.author.name == "Western Conference Semifinal"
+    assert "poll" in embed.description
+
+
+def test_opener_without_banner_keeps_crest_thumbnail():
+    embed = MatchTracker.build_prematch_embed(_match(headline=""), banner=False)
+    assert not embed.image.url
+    assert embed.thumbnail.url == "https://example.test/sea.png"
+    assert not embed.author.name  # regular-season match: no round name
+
+
+def test_away_opener_copy():
+    embed = MatchTracker.build_prematch_embed(
+        _match(home="Real Salt Lake", away="Vancouver Whitecaps", venue="America First Field")
+    )
+    assert embed.title == "Match day: Whitecaps at Real Salt Lake"
+    assert embed.description.startswith("On the road at America First Field.")
+
+
+def test_poll_closes_at_kickoff_and_names_the_opponent():
+    now = KICKOFF - timedelta(hours=11, minutes=20)
+    poll = MatchTracker.build_prediction_poll(_match(), now=now)
+    assert poll.duration == timedelta(hours=12)  # rounded up, still open at kickoff
+    assert [a.text for a in poll.answers] == ["Whitecaps win", "Draw", "Seattle win"]
+
+
+def test_poll_duration_is_within_discord_limits():
+    late = MatchTracker.build_prediction_poll(_match(), now=KICKOFF + timedelta(minutes=5))
+    early = MatchTracker.build_prediction_poll(_match(), now=KICKOFF - timedelta(days=60))
+    assert late.duration == timedelta(hours=1)
+    assert early.duration == timedelta(hours=768)
+
+
+def test_poll_failure_does_not_break_thread():
+    class NoPolls:
+        async def send(self, **kwargs):
+            import discord
+            raise discord.HTTPException(type("R", (), {"status": 403, "reason": "Forbidden"})(), "Missing Permissions")
+
+    asyncio.run(MatchTracker()._send_prediction_poll(NoPolls(), _match()))

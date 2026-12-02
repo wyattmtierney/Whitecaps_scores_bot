@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import logging
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -7,6 +8,7 @@ from zoneinfo import ZoneInfo
 import discord
 
 from whitecaps_bot.apifootball import CardEvent, KeyEvent, MatchState, StandingsEntry, SubstitutionEvent
+from whitecaps_bot.banner import render_banner
 
 PST = ZoneInfo("America/Vancouver")
 logger = logging.getLogger("whitecaps_bot.tracker")
@@ -82,6 +84,7 @@ DRAW_GRAY = 0x95A5A6
 YELLOW_CARD_COLOR = 0xFFCC00
 RED_CARD_COLOR = 0xFF0000
 FOOTER = "Data: ESPN"
+BANNER_FILENAME = "matchday.png"
 RED_CARD_LABEL = "\U0001f7e5 Red"
 YELLOW_CARD_LABEL = "\U0001f7e8 Yellow"
 
@@ -127,6 +130,10 @@ def _abbrev(name: str) -> str:
     if len(words) >= 2:
         return "".join(w[0] for w in words[-2:]).upper()
     return name[:3].upper()
+
+
+def _banner_file(png: bytes) -> discord.File:
+    return discord.File(io.BytesIO(png), filename=BANNER_FILENAME)
 
 
 def _is_whitecaps(name: str) -> bool:
@@ -265,8 +272,12 @@ class MatchTracker:
         return cls._finish(embed, minute)
 
     @staticmethod
-    def build_prematch_embed(match: MatchState) -> discord.Embed:
-        """Build the match-day thread opener."""
+    def build_prematch_embed(match: MatchState, banner: bool = False) -> discord.Embed:
+        """Build the match-day thread opener.
+
+        With ``banner=True`` the embed also shows the attached ``matchday.png``
+        (see banner.py) as its large image.
+        """
         home = _is_whitecaps(match.home_name)
         opp_name = match.away_name if home else match.home_name
         opp_logo = match.away_logo if home else match.home_logo
@@ -275,21 +286,51 @@ class MatchTracker:
             opp_logo = match.home_logo if home else match.away_logo
 
         title = f"Match day: Whitecaps vs {opp_name}" if home else f"Match day: Whitecaps at {opp_name}"
-        lines = []
+        venue = match.venue or ("BC Place" if home else "")
+        if home:
+            opener = f"Home at {venue}. Scarves up." if venue else "Home match. Scarves up."
+        else:
+            opener = f"On the road at {venue}. Be loud from here." if venue else "On the road. Be loud from here."
+
+        lines = [opener, ""]
         if match.starts_at:
             ts = int(match.starts_at.timestamp())
-            lines.append(f"Kickoff <t:{ts}:F>, <t:{ts}:R>")
-        if match.venue:
-            lines.append(match.venue)
+            lines.append(f"**Kickoff** <t:{ts}:F>, <t:{ts}:R>")
         if match.broadcasts:
-            lines.append(f"Watch on {' / '.join(match.broadcasts)}")
+            lines.append(f"**Watch** {' / '.join(match.broadcasts)}")
         lines.append("")
-        lines.append("Drop your predictions below. **#VWFC**")
+        lines.append("Call it in the poll below. **#VWFC**")
 
         embed = discord.Embed(title=title, description="\n".join(lines), color=WHITECAPS_BLUE)
+        if match.headline and not banner:
+            # The banner already carries the round name across its top.
+            embed.set_author(name=match.headline)
+        # The thumbnail is what the forum list shows next to each thread, so
+        # it stays even when the banner is attached.
         if opp_logo:
             embed.set_thumbnail(url=opp_logo)
+        if banner:
+            embed.set_image(url=f"attachment://{BANNER_FILENAME}")
         return MatchTracker._finish(embed)
+
+    @staticmethod
+    def build_prediction_poll(match: MatchState, now: datetime | None = None) -> discord.Poll:
+        """One-tap prediction poll that closes at (or just after) kickoff."""
+        now = now or datetime.now(timezone.utc)
+        home = _is_whitecaps(match.home_name)
+        opp = _SHORT_NAMES.get(match.away_name if home else match.home_name,
+                               match.away_name if home else match.home_name)
+        hours = 24
+        if match.starts_at is not None:
+            # Discord polls run in whole hours, 1 to 768. Round up so voting
+            # stays open until kickoff.
+            seconds = (match.starts_at - now).total_seconds()
+            hours = max(1, min(768, int(-(-seconds // 3600))))
+        poll = discord.Poll(question="How does this one end?", duration=timedelta(hours=hours))
+        poll.add_answer(text="Whitecaps win", emoji="\U0001f535")
+        poll.add_answer(text="Draw", emoji="\u26aa")
+        poll.add_answer(text=f"{opp} win", emoji="\U0001f534")
+        return poll
 
     @staticmethod
     def build_kickoff_embed(match: MatchState) -> discord.Embed:
@@ -608,6 +649,14 @@ class MatchTracker:
 
         return False
 
+    async def _send_prediction_poll(self, destination, match: MatchState) -> None:
+        """Post the prediction poll; a failure (e.g. no Send Polls permission)
+        must never stop the thread from working."""
+        try:
+            await destination.send(poll=self.build_prediction_poll(match))
+        except (discord.HTTPException, ValueError, TypeError) as exc:
+            logger.warning("Prediction poll not posted: %s", exc)
+
     async def _find_existing_thread(
         self, forum: discord.ForumChannel, title: str
     ) -> discord.Thread | None:
@@ -656,16 +705,20 @@ class MatchTracker:
                     self._threads_created_for.add(match.fixture_id)
                     return existing
 
-                embed = self.build_prematch_embed(match)
+                banner = await render_banner(match)
+                embed = self.build_prematch_embed(match, banner=banner is not None)
+                extra = {"file": _banner_file(banner)} if banner else {}
                 created = await forum_channel.create_thread(
                     name=title,
                     embed=embed,
                     auto_archive_duration=10080,  # 7 days — prevents archiving before/during match
+                    **extra,
                 )
                 thread = getattr(created, "thread", None) or created
                 self.match_thread_id = thread.id
                 self._threads_created_for.add(match.fixture_id)
                 logger.info("Created forum thread '%s' (id=%s)", title, thread.id)
+                await self._send_prediction_poll(thread, match)
                 return thread
 
         if fallback_channel_id is None:
@@ -676,10 +729,13 @@ class MatchTracker:
             raise RuntimeError(f"Fallback channel {fallback_channel_id} not found.")
 
         if isinstance(fallback_channel, discord.TextChannel):
-            embed = self.build_prematch_embed(match)
-            await fallback_channel.send(embed=embed)
+            banner = await render_banner(match)
+            embed = self.build_prematch_embed(match, banner=banner is not None)
+            extra = {"file": _banner_file(banner)} if banner else {}
+            await fallback_channel.send(embed=embed, **extra)
             self.match_thread_id = fallback_channel.id
             self._threads_created_for.add(match.fixture_id)
+            await self._send_prediction_poll(fallback_channel, match)
             return fallback_channel
 
         # Previously fell through and returned None, which crashed on the

@@ -30,6 +30,16 @@ class MatchState:
     broadcasts: tuple[str, ...] = ()
     home_logo: str = ""
     away_logo: str = ""
+    # Team colours as hex without "#" (ESPN team.color / alternateColor), and
+    # the competition note, e.g. "Western Conference Semifinal". Optional:
+    # only ESPN provides them, and only the match-day banner uses them.
+    home_color: str = ""
+    away_color: str = ""
+    home_alt_color: str = ""
+    away_alt_color: str = ""
+    headline: str = ""
+    home_abbr: str = ""
+    away_abbr: str = ""
 
     @property
     def state(self) -> str:

@@ -23,6 +23,8 @@ multidict==7.2.1
     # via
     #   aiohttp
     #   yarl
+pillow==11.3.0
+    # via whitecaps-bot (pyproject.toml)
 propcache==0.5.4
     # via
     #   aiohttp
