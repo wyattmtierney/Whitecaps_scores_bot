@@ -12,12 +12,22 @@ from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from whitecaps_bot.apifootball import KeyEvent, MatchState, with_retry
+from whitecaps_bot.apifootball import (
+    Absence,
+    BettingOdds,
+    H2HGame,
+    KeyEvent,
+    LineupPlayer,
+    MatchFacts,
+    MatchState,
+    TeamLineup,
+    with_retry,
+)
 from whitecaps_bot.config import Settings
 from whitecaps_bot.logging_setup import configure_logging
 from whitecaps_bot.provider import ScoreProvider
 from whitecaps_bot.banner import render_banner
-from whitecaps_bot.tracker import BANNER_FILENAME, MatchTracker, compute_poll_delay
+from whitecaps_bot.tracker import BANNER_FILENAME, LINEUP_TITLE, MatchTracker, compute_poll_delay
 
 
 logger = logging.getLogger("whitecaps_bot")
@@ -39,6 +49,56 @@ SAMPLE_MATCH = MatchState(
     home_color="00245d", away_color="5d9741", home_abbr="VAN", away_abbr="SEA",
     headline="Sample match",
 )
+
+
+def sample_facts(match: MatchState) -> MatchFacts:
+    """Made-up head-to-head, odds and availability for /preview."""
+    wc_home = "whitecaps" in match.home_name.lower() or "vancouver" in match.home_name.lower()
+    opp = match.away_name if wc_home else match.home_name
+    wc = match.home_name if wc_home else match.away_name
+    games = tuple(
+        H2HGame(date, at_vs, opp, a, b, res, "MLS")
+        for date, at_vs, a, b, res in (
+            ("Nov 1, 2026", "vs", 2, 1, "W"), ("Jul 12, 2026", "at", 1, 1, "D"),
+            ("Apr 4, 2026", "vs", 3, 0, "W"), ("Oct 18, 2025", "at", 0, 2, "L"),
+            ("Jun 21, 2025", "vs", 1, 0, "W"),
+        )
+    )
+    return MatchFacts(
+        h2h=games,
+        odds=BettingOdds("Sample odds", "+125", "+240", "+205", "2.5"),
+        absences=(Absence(wc, "Sample Player", "Out", "Hamstring"),),
+        absences_reported=(wc, opp),
+    )
+
+
+def sample_lineups(match: MatchState) -> list[TeamLineup]:
+    """Made-up lineups for /preview, shaped like ESPN's (position codes included)."""
+    def xi(names, codes, numbers):
+        return tuple(
+            LineupPlayer(n, f"{n.split()[0][0]}. {n.split()[-1]}", str(k), c, i + 1, True)
+            for i, (n, c, k) in enumerate(zip(names, codes, numbers))
+        )
+
+    wc_home = "whitecaps" in match.home_name.lower() or "vancouver" in match.home_name.lower()
+    opp = match.away_name if wc_home else match.home_name
+    ours = TeamLineup(
+        match.home_name if wc_home else match.away_name, "home" if wc_home else "away", "4-2-3-1",
+        xi(["Yohei Takaoka", "Ali Ahmed", "Ranko Veselinovi\u0107", "Tristan Blackmon", "Math\u00edas Laborda",
+            "Andr\u00e9s Cubas", "Sebastian Berhalter", "Jayden Nelson", "Ryan Gauld", "Pedro Vite", "Brian White"],
+           ["G", "LB", "CD-L", "CD-R", "RB", "DM", "CM", "AM-L", "AM", "AM-R", "F"],
+           [1, 22, 4, 6, 2, 20, 16, 7, 25, 45, 24]),
+        (LineupPlayer("Sample Sub", "S. Sub", "13", "M", None, False),),
+    )
+    theirs = TeamLineup(
+        opp, "away" if wc_home else "home", "4-4-2",
+        xi([f"Sample {n}" for n in ("Keeper", "Leftback", "Centreleft", "Centreright", "Rightback",
+                                    "Leftmid", "Holder", "Runner", "Rightmid", "Striker", "Poacher")],
+           ["G", "LB", "CD-L", "CD-R", "RB", "LM", "CM-L", "CM-R", "RM", "CF-L", "CF-R"],
+           [24, 5, 25, 16, 3, 11, 6, 8, 7, 9, 17]),
+        (),
+    )
+    return [ours, theirs]
 
 
 class WhitecapsBot(commands.Bot):
@@ -165,6 +225,62 @@ class WhitecapsBot(commands.Bot):
         if self.settings.channel_id or self.settings.forum_channel_id:
             self.update_task = asyncio.create_task(self._live_update_loop())
 
+    async def _post_match_facts(self, destination, match: MatchState) -> bool:
+        """Head-to-head, odds and availability, if ESPN has any. Never raises."""
+        try:
+            facts = await self.api.get_match_facts(match)
+        except Exception as exc:  # noqa: BLE001 - a bonus post; never break the thread
+            logger.warning("Match facts fetch failed: %s", exc)
+            return False
+        embed = self.tracker.build_facts_embed(facts, match)
+        if embed is None:
+            logger.info("ESPN had no head-to-head, odds or availability for fixture %s", match.fixture_id)
+            return False
+        try:
+            await destination.send(embed=embed)
+        except discord.HTTPException as exc:
+            logger.warning("Match facts post failed: %s", exc)
+            return False
+        return True
+
+    async def _maybe_post_lineups(self, destination, match: MatchState) -> None:
+        """Post both Starting XIs once ESPN lists the Whitecaps' full XI."""
+        if await self._lineup_already_in_thread(destination):
+            logger.info("Starting XI already in the match thread; not posting it again")
+            self.tracker.lineup_posted = True
+            return
+        try:
+            lineups = await self.api.get_lineups()
+        except Exception as exc:  # noqa: BLE001 - lineups are a bonus; never break match updates
+            logger.warning("Lineup fetch failed: %s", exc)
+            return
+        message = self.tracker.build_lineup_message(lineups, match)
+        if message is None:
+            return  # not announced yet; the next poll looks again
+        embeds, files = message
+        try:
+            await destination.send(embeds=embeds, files=files)
+        except discord.HTTPException as exc:
+            logger.warning("Starting XI post failed: %s", exc)
+            return
+        self.tracker.lineup_posted = True
+        logger.info("Starting XI posted (%d team%s)", len(embeds), "" if len(embeds) == 1 else "s")
+
+    async def _lineup_already_in_thread(self, destination) -> bool:
+        """After a restart, memory is empty: look for our own lineup post."""
+        history = getattr(destination, "history", None)
+        if history is None or self.user is None:
+            return False
+        try:
+            async for message in history(limit=50):
+                if message.author.id == self.user.id and any(
+                    (e.title or "") == LINEUP_TITLE for e in message.embeds
+                ):
+                    return True
+        except discord.HTTPException:
+            return False
+        return False
+
     async def post_preview(self, channel, match: MatchState) -> None:
         """Post a full sample match into ``channel``: the match-day opener
         (banner, poll), then kickoff, goals both ways, a card, a sub, half
@@ -199,6 +315,23 @@ class WhitecapsBot(commands.Bot):
         await self.tracker._send_prediction_poll_at(channel, match, poll_now)
 
         t = self.tracker
+        # Real ESPN data when the fixture is real, so the preview shows what
+        # ESPN actually provides for this match.
+        if match.fixture_id and not await self._post_match_facts(channel, match):
+            await channel.send(
+                "ESPN has no head-to-head, odds or availability for this fixture yet, "
+                "so the next post uses sample data."
+            )
+            sample = t.build_facts_embed(sample_facts(match), match)
+            if sample:
+                await channel.send(embed=sample)
+        elif not match.fixture_id:
+            sample = t.build_facts_embed(sample_facts(match), match)
+            if sample:
+                await channel.send(embed=sample)
+        lineups_msg = t.build_lineup_message(sample_lineups(match), match)
+        if lineups_msg:
+            await channel.send(embeds=lineups_msg[0], files=lineups_msg[1])
         await channel.send(embed=t.build_kickoff_embed(at(0, 0, 0)))
         await channel.send(embed=t.build_key_event_embed(
             ev("goal", 23, True, "Brian White", "Ryan Gauld"), at(23, 1, 0), score=score(1, 0)))
@@ -245,6 +378,7 @@ class WhitecapsBot(commands.Bot):
                     base_seconds=base,
                     live_seconds=live,
                     fulltime_posted=self.tracker.fulltime_posted,
+                    lineup_pending=not self.tracker.lineup_posted,
                 )
             except asyncio.CancelledError:
                 raise
@@ -347,6 +481,7 @@ class WhitecapsBot(commands.Bot):
                 fallback_channel_id=self.target_channel_id,
             )
             await destination.send("\U0001f514 Match thread is live. Updates will be posted here.")
+            await self._post_match_facts(destination, match)
 
         if self.tracker.match_thread_id is None:
             return
@@ -379,6 +514,9 @@ class WhitecapsBot(commands.Bot):
                     "Could not unarchive thread %s; posts may fail",
                     self.tracker.match_thread_id,
                 )
+
+        if not self.tracker.lineup_posted and self.tracker.lineup_due(match):
+            await self._maybe_post_lineups(destination, match)
 
         # Track score changes and state transitions
         score = (match.home_goals, match.away_goals)

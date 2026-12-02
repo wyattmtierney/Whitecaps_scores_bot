@@ -8,7 +8,17 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from whitecaps_bot.apifootball import KeyEvent, MatchState, StandingsEntry
+from whitecaps_bot.apifootball import (
+    Absence,
+    BettingOdds,
+    H2HGame,
+    KeyEvent,
+    LineupPlayer,
+    MatchFacts,
+    MatchState,
+    StandingsEntry,
+    TeamLineup,
+)
 
 
 ESPN_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
@@ -364,6 +374,190 @@ class EspnClient:
     async def get_summary(self, event_id: str, timeout: float | None = None) -> dict[str, Any]:
         """Fetch the match summary: score, status and key events in one call."""
         return await self._get(ESPN_SUMMARY_URL, {"event": event_id}, timeout=timeout)
+
+    async def get_lineups(self, event_id: str, timeout: float | None = None) -> list[TeamLineup]:
+        """Both teams' lineups from the match summary; [] until ESPN has them."""
+        return self.parse_lineups(await self.get_summary(event_id, timeout=timeout))
+
+    @staticmethod
+    def parse_lineups(payload: dict[str, Any]) -> list[TeamLineup]:
+        lineups = []
+        for entry in payload.get("rosters") or []:
+            if not isinstance(entry, dict):
+                continue
+            team = entry.get("team") or {}
+            formation = entry.get("formation") or ""
+            if isinstance(formation, dict):
+                formation = formation.get("name") or formation.get("summary") or ""
+            starters, bench = [], []
+            for row in entry.get("roster") or []:
+                if not isinstance(row, dict):
+                    continue
+                athlete = row.get("athlete") or {}
+                name = str(athlete.get("displayName") or athlete.get("fullName") or "").strip()
+                if not name:
+                    continue
+                position = row.get("position") or athlete.get("position") or {}
+                try:
+                    raw_place = row.get("formationPlace")
+                    place = int(raw_place) if raw_place not in (None, "", "0", 0) else None
+                except (TypeError, ValueError):
+                    place = None
+                player = LineupPlayer(
+                    name=name,
+                    short_name=str(athlete.get("shortName") or name).strip(),
+                    jersey=str(row.get("jersey") or athlete.get("jersey") or "").strip(),
+                    position=str(position.get("abbreviation") or "").strip() if isinstance(position, dict) else "",
+                    formation_place=place,
+                    starter=bool(row.get("starter")),
+                )
+                (starters if player.starter else bench).append(player)
+            lineups.append(TeamLineup(
+                team_name=str(team.get("displayName") or team.get("name") or "").strip(),
+                home_away=str(entry.get("homeAway") or ""),
+                formation=str(formation).strip(),
+                starters=tuple(starters),
+                bench=tuple(bench),
+            ))
+        return lineups
+
+    async def get_match_facts(self, event_id: str, timeout: float | None = None) -> MatchFacts:
+        """Head-to-head, odds and availability from the match summary."""
+        return self.parse_match_facts(await self.get_summary(event_id, timeout=timeout))
+
+    @staticmethod
+    def _is_wc(name: str) -> bool:
+        n = (name or "").lower()
+        return "whitecaps" in n or "vancouver" in n
+
+    @classmethod
+    def parse_match_facts(cls, payload: dict[str, Any]) -> MatchFacts:
+        """Whatever of head-to-head, odds and availability ESPN included.
+
+        ESPN fills these in unevenly by league and match, so each section is
+        read defensively and skipped if it isn't there or doesn't parse.
+        """
+        return MatchFacts(
+            h2h=tuple(cls._parse_h2h(payload)),
+            odds=cls._parse_odds(payload),
+            **cls._parse_absences(payload),
+        )
+
+    @classmethod
+    def _parse_h2h(cls, payload: dict[str, Any]) -> list[H2HGame]:
+        games: list[H2HGame] = []
+        for block in payload.get("headToHeadGames") or []:
+            if not isinstance(block, dict):
+                continue
+            perspective = ((block.get("team") or {}).get("displayName") or "")
+            ours = cls._is_wc(perspective)
+            for ev in block.get("events") or []:
+                if not isinstance(ev, dict):
+                    continue
+                result = str(ev.get("gameResult") or "").upper()[:1]
+                score = re.findall(r"\d+", str(ev.get("score") or ""))
+                if result not in ("W", "D", "L") or len(score) < 2:
+                    continue
+                a, b = int(score[0]), int(score[1])
+                hi, lo = max(a, b), min(a, b)
+                # ESPN's score order isn't fixed; orient it by the result.
+                mine, theirs = (hi, lo) if result == "W" else (lo, hi) if result == "L" else (a, b)
+                at_vs = "at" if str(ev.get("atVs") or "").strip() in ("@", "at") else "vs"
+                opponent = ((ev.get("opponent") or {}).get("displayName") or "")
+                if not ours:
+                    # Listed from the opponent's side: flip it.
+                    result = {"W": "L", "L": "W"}.get(result, result)
+                    mine, theirs = theirs, mine
+                    at_vs = "vs" if at_vs == "at" else "at"
+                    opponent = perspective
+                raw_date = str(ev.get("gameDate") or "")
+                try:
+                    when = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+                    date = f"{when.strftime('%b')} {when.day}, {when.year}"
+                except ValueError:
+                    date = raw_date[:10]
+                games.append(H2HGame(
+                    date=date, at_vs=at_vs, opponent=opponent, wc_goals=mine, opp_goals=theirs,
+                    result=result,
+                    competition=str(ev.get("leagueAbbreviation") or ev.get("leagueName")
+                                    or ev.get("competitionName") or ""),
+                ))
+            if games:
+                break  # one block is enough; the other team's is the mirror image
+        return games[:5]
+
+    @staticmethod
+    def _american(value: Any) -> str:
+        """+150 / -120 from the shapes ESPN uses for a moneyline."""
+        if isinstance(value, dict):
+            for key in ("american", "moneyLine", "value", "odds"):
+                if key in value:
+                    return EspnClient._american(value[key])
+            for key in ("close", "current", "open"):
+                if isinstance(value.get(key), dict):
+                    found = EspnClient._american(value[key])
+                    if found:
+                        return found
+            return ""
+        if value in (None, ""):
+            return ""
+        text = str(value).strip()
+        if text.upper() == "EVEN":
+            return "+100"
+        try:
+            number = int(float(text))
+        except ValueError:
+            return text if re.fullmatch(r"[+-]\d+", text) else ""
+        return f"+{number}" if number > 0 else str(number)
+
+    @classmethod
+    def _parse_odds(cls, payload: dict[str, Any]) -> BettingOdds | None:
+        header_comp = ((payload.get("header") or {}).get("competitions") or [{}])[0]
+        home_name = ""
+        for c in header_comp.get("competitors") or []:
+            if c.get("homeAway") == "home":
+                home_name = ((c.get("team") or {}).get("displayName") or "")
+        wc_home = cls._is_wc(home_name) if home_name else True
+        for line in (payload.get("odds") or []) + (payload.get("pickcenter") or []):
+            if not isinstance(line, dict):
+                continue
+            home = cls._american(line.get("homeTeamOdds") or {})
+            away = cls._american(line.get("awayTeamOdds") or {})
+            draw = cls._american(line.get("drawOdds") or {})
+            if not (home and away):
+                continue
+            ou = line.get("overUnder")
+            return BettingOdds(
+                provider=str(((line.get("provider") or {}).get("name")) or "").strip(),
+                whitecaps=home if wc_home else away,
+                draw=draw,
+                opponent=away if wc_home else home,
+                over_under="" if ou in (None, "") else str(ou),
+            )
+        return None
+
+    @classmethod
+    def _parse_absences(cls, payload: dict[str, Any]) -> dict[str, tuple]:
+        absences: list[Absence] = []
+        reported: list[str] = []
+        for block in payload.get("injuries") or []:
+            if not isinstance(block, dict):
+                continue
+            team = ((block.get("team") or {}).get("displayName") or "")
+            if not team:
+                continue
+            reported.append(team)
+            for item in block.get("injuries") or []:
+                if not isinstance(item, dict):
+                    continue
+                name = ((item.get("athlete") or {}).get("displayName") or "")
+                if not name:
+                    continue
+                status = item.get("status") or (item.get("type") or {}).get("description") or ""
+                details = item.get("details") or {}
+                detail = details.get("type") or details.get("detail") or "" if isinstance(details, dict) else ""
+                absences.append(Absence(team=team, player=name, status=str(status), detail=str(detail)))
+        return {"absences": tuple(absences), "absences_reported": tuple(reported)}
 
     @staticmethod
     def live_update_from_summary(payload: dict[str, Any], event_id: str) -> dict[str, Any] | None:

@@ -16,6 +16,66 @@ FINAL_CODES = {"FT", "AET", "PEN"}
 
 
 @dataclass(frozen=True)
+class LineupPlayer:
+    name: str
+    short_name: str
+    jersey: str
+    position: str            # ESPN abbreviation, e.g. "G", "CD-L", "AM-R", "F"
+    formation_place: int | None
+    starter: bool
+
+
+@dataclass(frozen=True)
+class TeamLineup:
+    team_name: str
+    home_away: str           # "home" or "away"
+    formation: str           # e.g. "4-2-3-1", or "" if ESPN didn't say
+    starters: tuple[LineupPlayer, ...]
+    bench: tuple[LineupPlayer, ...]
+
+
+@dataclass(frozen=True)
+class H2HGame:
+    """A past meeting, from the Whitecaps' side."""
+    date: str                # "Nov 22, 2026"
+    at_vs: str               # "vs" (home) or "at" (away)
+    opponent: str
+    wc_goals: int
+    opp_goals: int
+    result: str              # "W", "D" or "L"
+    competition: str
+
+
+@dataclass(frozen=True)
+class BettingOdds:
+    provider: str
+    whitecaps: str           # American odds, e.g. "+120"
+    draw: str
+    opponent: str
+    over_under: str
+
+
+@dataclass(frozen=True)
+class Absence:
+    team: str
+    player: str
+    status: str              # "Out", "Questionable", "Suspended"...
+    detail: str              # "Knee", "Red card"...
+
+
+@dataclass(frozen=True)
+class MatchFacts:
+    h2h: tuple[H2HGame, ...] = ()
+    odds: BettingOdds | None = None
+    absences: tuple[Absence, ...] = ()
+    absences_reported: tuple[str, ...] = ()   # teams ESPN gave a list for, even if empty
+
+    @property
+    def empty(self) -> bool:
+        return not self.h2h and self.odds is None and not self.absences_reported
+
+
+@dataclass(frozen=True)
 class MatchState:
     fixture_id: int
     home_name: str

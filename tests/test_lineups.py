@@ -1,0 +1,201 @@
+"""Starting XI: ESPN parsing, layout, timing and posting."""
+import asyncio
+import io
+from datetime import datetime, timedelta, timezone
+
+from PIL import Image
+
+from whitecaps_bot.apifootball import LineupPlayer, MatchState, TeamLineup
+from whitecaps_bot.espn import EspnClient
+from whitecaps_bot.lineup import arrange, compose, display_names
+from whitecaps_bot.tracker import LINEUP_POLL, LINEUP_TITLE, MatchTracker, compute_poll_delay
+
+KICKOFF = datetime(2026, 12, 6, 3, 30, tzinfo=timezone.utc)
+WC, SEA = "Vancouver Whitecaps", "Seattle Sounders FC"
+
+
+def _match(state="PRE", elapsed=None):
+    return MatchState(
+        fixture_id=401, home_name=WC, away_name=SEA, home_goals=None, away_goals=None,
+        elapsed=elapsed, short_status=state, long_status="", starts_at=KICKOFF,
+        venue="BC Place", away_color="5d9741",
+    )
+
+
+def _espn_roster(team, home_away, formation, codes, starters=11):
+    return {
+        "homeAway": home_away,
+        "team": {"displayName": team},
+        "formation": formation,
+        "roster": [
+            {
+                "starter": i < starters,
+                "jersey": str(i + 1),
+                "formationPlace": str(i + 1) if i < starters else "0",
+                "athlete": {"displayName": f"{team.split()[0]} Player{i + 1}", "shortName": f"P. Player{i + 1}"},
+                "position": {"abbreviation": code},
+            }
+            for i, code in enumerate(codes)
+        ],
+    }
+
+
+CODES_4231 = ["G", "LB", "CD-L", "CD-R", "RB", "DM", "CM", "AM-L", "AM", "AM-R", "F", "M", "D"]
+CODES_442 = ["G", "LB", "CD-L", "CD-R", "RB", "LM", "CM-L", "CM-R", "RM", "CF-L", "CF-R"]
+
+
+def _payload():
+    return {"rosters": [
+        _espn_roster(WC, "home", "4-2-3-1", CODES_4231),
+        _espn_roster(SEA, "away", "4-4-2", CODES_442),
+    ]}
+
+
+def test_parse_lineups_reads_both_teams_starters_and_bench():
+    lineups = EspnClient.parse_lineups(_payload())
+    wc, sea = lineups
+    assert (wc.team_name, wc.formation, len(wc.starters), len(wc.bench)) == (WC, "4-2-3-1", 11, 2)
+    assert (sea.team_name, sea.formation, len(sea.starters), len(sea.bench)) == (SEA, "4-4-2", 11, 0)
+    assert wc.starters[0].position == "G" and wc.starters[0].formation_place == 1
+    assert wc.bench[0].formation_place is None
+
+
+def test_parse_lineups_handles_missing_or_odd_data():
+    assert EspnClient.parse_lineups({}) == []
+    odd = {"rosters": [{"team": {"displayName": WC}, "formation": {"name": "3-5-2"},
+                        "roster": [{"athlete": {}}, "junk", {"athlete": {"displayName": "A B"}, "formationPlace": "x"}]}]}
+    (lu,) = EspnClient.parse_lineups(odd)
+    assert lu.formation == "3-5-2" and len(lu.bench) == 1 and lu.bench[0].formation_place is None
+
+
+def test_arrange_follows_formation_and_sides():
+    wc = EspnClient.parse_lineups(_payload())[0]
+    rows = [[p.position for p in r] for r in arrange(wc)]
+    assert rows == [["G"], ["LB", "CD-L", "CD-R", "RB"], ["DM", "CM"], ["AM-L", "AM", "AM-R"], ["F"]]
+
+
+def test_arrange_without_formation_groups_by_position():
+    wc = EspnClient.parse_lineups(_payload())[0]
+    rows = arrange(TeamLineup(wc.team_name, "home", "", wc.starters, ()))
+    assert [len(r) for r in rows] == [1, 4, 5, 1]
+
+
+def test_surname_clash_falls_back_to_short_name():
+    a = LineupPlayer("Ryan Gauld", "R. Gauld", "25", "AM", 10, True)
+    b = LineupPlayer("Kyle Gauld", "K. Gauld", "8", "CM", 8, True)
+    c = LineupPlayer("Brian White", "B. White", "24", "F", 9, True)
+    assert display_names([a, b, c]) == {"Ryan Gauld": "R. Gauld", "Kyle Gauld": "K. Gauld", "Brian White": "White"}
+
+
+def test_graphic_is_portrait_png():
+    wc = EspnClient.parse_lineups(_payload())[0]
+    img = Image.open(io.BytesIO(compose(wc, _match())))
+    assert img.format == "PNG" and img.size == (1080, 1350)
+
+
+def test_message_has_both_teams_whitecaps_first():
+    embeds, files = MatchTracker.build_lineup_message(EspnClient.parse_lineups(_payload()), _match())
+    assert [e.title for e in embeds] == [LINEUP_TITLE, "Seattle XI"]
+    assert [f.filename for f in files] == ["lineup-whitecaps.png", "lineup-opponent.png"]
+    assert "**Formation** 4-2-3-1" in embeds[0].description
+    assert "**Bench**" in embeds[0].description
+    assert embeds[1].color.value == 0x5D9741
+
+
+def test_no_post_until_whitecaps_xi_is_complete():
+    partial = {"rosters": [_espn_roster(WC, "home", "4-2-3-1", CODES_4231, starters=7)]}
+    assert MatchTracker.build_lineup_message(EspnClient.parse_lineups(partial), _match()) is None
+    assert MatchTracker.build_lineup_message([], _match()) is None
+
+
+def test_whitecaps_only_when_opponent_missing():
+    only_wc = {"rosters": [_espn_roster(WC, "home", "4-2-3-1", CODES_4231)]}
+    embeds, files = MatchTracker.build_lineup_message(EspnClient.parse_lineups(only_wc), _match())
+    assert len(embeds) == 1 and len(files) == 1
+
+
+def test_lineup_window():
+    due = MatchTracker.lineup_due
+    assert not due(_match(), now=KICKOFF - timedelta(hours=2))
+    assert due(_match(), now=KICKOFF - timedelta(minutes=80))
+    assert due(_match("IN", elapsed=12))
+    assert not due(_match("IN", elapsed=35))
+    assert not due(_match("POST", elapsed=90))
+
+
+def test_polls_every_two_minutes_while_waiting_for_lineups():
+    now = KICKOFF - timedelta(minutes=75)
+    waiting = compute_poll_delay(_match(), base_seconds=30, fulltime_posted=False, now=now, lineup_pending=True)
+    done = compute_poll_delay(_match(), base_seconds=30, fulltime_posted=False, now=now, lineup_pending=False)
+    assert waiting == LINEUP_POLL.total_seconds()
+    assert done == 600
+
+
+class _Thread:
+    def __init__(self, history=()):
+        self.sent = []
+        self._history = list(history)
+
+    async def send(self, **kwargs):
+        self.sent.append(kwargs)
+
+    def history(self, limit=50):
+        async def gen():
+            for m in self._history:
+                yield m
+        return gen()
+
+
+def _bot(lineups):
+    from whitecaps_bot.bot import WhitecapsBot
+    from whitecaps_bot.config import Settings
+
+    settings = Settings(
+        discord_token="x", discord_guild_id=None, channel_id=None, forum_channel_id=None,
+        api_football_key=None, espn_team_id="9727", espn_team_name=WC,
+        whitecaps_team_id=1603, poll_interval_seconds=30,
+    )
+    bot = WhitecapsBot(settings)
+
+    class Api:
+        calls = 0
+
+        async def get_lineups(self):
+            Api.calls += 1
+            return lineups
+
+    bot.api = Api()
+    bot._connection.user = type("U", (), {"id": 99})()
+    return bot
+
+
+def test_posts_once_then_stops_looking():
+    bot = _bot(EspnClient.parse_lineups(_payload()))
+    thread = _Thread()
+    asyncio.run(bot._maybe_post_lineups(thread, _match()))
+    assert len(thread.sent) == 1 and bot.tracker.lineup_posted
+    assert len(thread.sent[0]["files"]) == 2
+
+
+def test_waits_quietly_while_espn_has_no_lineup():
+    bot = _bot([])
+    thread = _Thread()
+    asyncio.run(bot._maybe_post_lineups(thread, _match()))
+    assert thread.sent == [] and not bot.tracker.lineup_posted
+
+
+def test_restart_does_not_post_lineup_twice():
+    import discord
+
+    old = type("M", (), {"author": type("A", (), {"id": 99})(), "embeds": [discord.Embed(title=LINEUP_TITLE)]})()
+    bot = _bot(EspnClient.parse_lineups(_payload()))
+    thread = _Thread(history=[old])
+    asyncio.run(bot._maybe_post_lineups(thread, _match()))
+    assert thread.sent == [] and bot.tracker.lineup_posted
+
+
+def test_new_fixture_resets_lineup_flag():
+    tracker = MatchTracker()
+    tracker.lineup_posted = True
+    tracker.reset_for_new_fixture(999, KICKOFF)
+    assert tracker.lineup_posted is False

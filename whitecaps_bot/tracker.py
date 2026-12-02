@@ -7,8 +7,17 @@ from zoneinfo import ZoneInfo
 
 import discord
 
-from whitecaps_bot.apifootball import CardEvent, KeyEvent, MatchState, StandingsEntry, SubstitutionEvent
-from whitecaps_bot.banner import render_banner
+from whitecaps_bot import lineup as lineup_graphic
+from whitecaps_bot.apifootball import (
+    CardEvent,
+    KeyEvent,
+    MatchFacts,
+    MatchState,
+    StandingsEntry,
+    SubstitutionEvent,
+    TeamLineup,
+)
+from whitecaps_bot.banner import opponent_color, render_banner
 
 PST = ZoneInfo("America/Vancouver")
 logger = logging.getLogger("whitecaps_bot.tracker")
@@ -36,6 +45,7 @@ def compute_poll_delay(
     fulltime_posted: bool,
     live_seconds: float | None = None,
     now: datetime | None = None,
+    lineup_pending: bool = False,
 ) -> float:
     """Seconds to wait before the next poll, based on where the match is.
 
@@ -69,6 +79,9 @@ def compute_poll_delay(
         else:
             until_window = until_kickoff - THREAD_CREATION_WINDOW
             regular = MATCH_DAY_POLL if until_window <= timedelta(0) else IDLE_POLL
+            if lineup_pending and until_kickoff <= LINEUP_WINDOW:
+                # Lineups usually land 60-75 min before kickoff; look often.
+                regular = min(regular, LINEUP_POLL)
             delay = min(regular, until_kickoff - FAST_POLL_LEAD)
             if until_window > timedelta(0):
                 delay = min(delay, until_window)
@@ -85,6 +98,10 @@ YELLOW_CARD_COLOR = 0xFFCC00
 RED_CARD_COLOR = 0xFF0000
 FOOTER = "Data: ESPN"
 BANNER_FILENAME = "matchday.png"
+LINEUP_TITLE = "\U0001f4cb Starting XI"
+LINEUP_WINDOW = timedelta(minutes=90)   # start looking for lineups this long before kickoff
+LINEUP_POLL = timedelta(minutes=2)      # how often to look until they appear
+LINEUP_LATE_LIMIT = 20                  # still post a missed lineup up to this minute
 RED_CARD_LABEL = "\U0001f7e5 Red"
 YELLOW_CARD_LABEL = "\U0001f7e8 Yellow"
 
@@ -168,6 +185,8 @@ class MatchTracker:
         self.displayed_score: tuple[int, int] = (0, 0)
         # Own goals the scoreboard hasn't caught up to yet: dedupe key -> first seen.
         self.held_goal_since: dict[str, datetime] = {}
+        # Starting XI post: done for this fixture, or found already in the thread.
+        self.lineup_posted = False
         self.last_score: tuple[int | None, int | None] | None = None
         self.last_state: str | None = None
         self.last_score_post_time: datetime | None = None
@@ -331,6 +350,110 @@ class MatchTracker:
         poll.add_answer(text="Draw", emoji="\u26aa")
         poll.add_answer(text=f"{opp} win", emoji="\U0001f534")
         return poll
+
+    @staticmethod
+    def build_facts_embed(facts: MatchFacts, match: MatchState) -> discord.Embed | None:
+        """Head-to-head, odds and availability; only the sections ESPN gave us."""
+        if facts.empty:
+            return None
+        wc_home = _is_whitecaps(match.home_name)
+        opp_full = match.away_name if wc_home else match.home_name
+        opp = _SHORT_NAMES.get(opp_full, opp_full)
+
+        def clip(text: str) -> str:
+            return text if len(text) <= 1024 else text[:1020].rsplit("\n", 1)[0] + "\n\u2026"
+
+        embed = discord.Embed(title="\U0001f4ca Before kickoff", color=WHITECAPS_BLUE)
+        if facts.h2h:
+            form = " ".join(g.result for g in facts.h2h)
+            wins = sum(g.result == "W" for g in facts.h2h)
+            draws = sum(g.result == "D" for g in facts.h2h)
+            losses = sum(g.result == "L" for g in facts.h2h)
+            lines = [f"Last {len(facts.h2h)}: **{form}** ({wins}W {draws}D {losses}L)"]
+            for g in facts.h2h:
+                comp = f" ({g.competition})" if g.competition else ""
+                lines.append(f"{g.date}  {g.at_vs} {_SHORT_NAMES.get(g.opponent, g.opponent)} "
+                             f"**{g.wc_goals}\u2013{g.opp_goals}** {g.result}{comp}")
+            embed.add_field(name="Head to head", value=clip("\n".join(lines)), inline=False)
+        if facts.odds:
+            o = facts.odds
+            parts = [f"Whitecaps **{o.whitecaps}**"]
+            if o.draw:
+                parts.append(f"Draw **{o.draw}**")
+            parts.append(f"{opp} **{o.opponent}**")
+            value = " \u00b7 ".join(parts)
+            if o.over_under:
+                value += f"\nTotal goals line: {o.over_under}"
+            embed.add_field(name=f"Odds ({o.provider})" if o.provider else "Odds", value=value, inline=False)
+        if facts.absences_reported:
+            lines = []
+            for team in facts.absences_reported:
+                out = [a for a in facts.absences if a.team == team]
+                short = _SHORT_NAMES.get(team, team)
+                if out:
+                    names = ", ".join(
+                        f"{a.player} ({', '.join(x for x in (a.status, a.detail) if x)})" if (a.status or a.detail)
+                        else a.player
+                        for a in out
+                    )
+                    lines.append(f"**{short}** {names}")
+                else:
+                    lines.append(f"**{short}** None reported")
+            embed.add_field(name="Availability", value=clip("\n".join(lines)), inline=False)
+        return MatchTracker._finish(embed)
+
+    @staticmethod
+    def lineup_due(match: MatchState, now: datetime | None = None) -> bool:
+        """Is it time to look for (or still worth posting) the lineups?"""
+        now = now or datetime.now(timezone.utc)
+        if match.state == "pre":
+            return match.starts_at is not None and match.starts_at - now <= LINEUP_WINDOW
+        if match.state == "in":
+            return (match.elapsed or 0) <= LINEUP_LATE_LIMIT
+        return False
+
+    @staticmethod
+    def build_lineup_message(
+        lineups: list[TeamLineup], match: MatchState
+    ) -> tuple[list[discord.Embed], list[discord.File]] | None:
+        """Both teams' Starting XI graphics in one message, Whitecaps first.
+
+        Returns None until the Whitecaps have a full XI listed.
+        """
+        ours = next((lu for lu in lineups if _is_whitecaps(lu.team_name)), None)
+        if ours is None or len(ours.starters) != 11:
+            return None
+        theirs = next((lu for lu in lineups if lu is not ours and len(lu.starters) == 11), None)
+
+        wc_home = _is_whitecaps(match.home_name)
+        opp_rgb = opponent_color(
+            match.away_color if wc_home else match.home_color,
+            match.away_alt_color if wc_home else match.home_alt_color,
+        )
+
+        def team_embed(lineup: TeamLineup, filename: str, title: str, color: int) -> discord.Embed:
+            lines = []
+            if lineup.formation:
+                lines.append(f"**Formation** {lineup.formation}")
+            if lineup.bench:
+                bench = ", ".join(f"{p.name} ({p.jersey})" if p.jersey else p.name for p in lineup.bench)
+                lines.append(f"**Bench** {bench}")
+            embed = discord.Embed(title=title, description="\n".join(lines) or None, color=color)
+            embed.set_image(url=f"attachment://{filename}")
+            return embed
+
+        embeds = [team_embed(ours, "lineup-whitecaps.png", LINEUP_TITLE, WHITECAPS_BLUE)]
+        files = [discord.File(io.BytesIO(lineup_graphic.compose(ours, match)), filename="lineup-whitecaps.png")]
+        if theirs is not None:
+            opp_short = _SHORT_NAMES.get(theirs.team_name, theirs.team_name)
+            color = (opp_rgb[0] << 16) | (opp_rgb[1] << 8) | opp_rgb[2]
+            embeds.append(team_embed(theirs, "lineup-opponent.png", f"{opp_short} XI", color))
+            files.append(discord.File(
+                io.BytesIO(lineup_graphic.compose(theirs, match, lineup_graphic.palette_for(opp_rgb))),
+                filename="lineup-opponent.png",
+            ))
+        MatchTracker._finish(embeds[-1])
+        return embeds, files
 
     @staticmethod
     def build_kickoff_embed(match: MatchState) -> discord.Embed:
@@ -601,6 +724,7 @@ class MatchTracker:
         self.last_score_post_time = None
         self.posted_event_keys.clear()
         self.halftime_posted = False
+        self.lineup_posted = False
         self.fulltime_posted = False
         self.match_thread_id = None
         self.displayed_score = (0, 0)
