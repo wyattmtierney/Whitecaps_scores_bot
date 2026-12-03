@@ -98,6 +98,7 @@ YELLOW_CARD_COLOR = 0xFFCC00
 RED_CARD_COLOR = 0xFF0000
 FOOTER = "Data: ESPN"
 BANNER_FILENAME = "matchday.png"
+POLL_CLOSE_BEFORE_KICKOFF = timedelta(hours=1)
 LINEUP_TITLE = "\U0001f4cb Starting XI"
 LINEUP_WINDOW = timedelta(minutes=90)   # start looking for lineups this long before kickoff
 LINEUP_POLL = timedelta(minutes=2)      # how often to look until they appear
@@ -334,17 +335,18 @@ class MatchTracker:
 
     @staticmethod
     def build_prediction_poll(match: MatchState, now: datetime | None = None) -> discord.Poll:
-        """One-tap prediction poll that closes at (or just after) kickoff."""
+        """One-tap prediction poll that closes about an hour before kickoff."""
         now = now or datetime.now(timezone.utc)
         home = _is_whitecaps(match.home_name)
         opp = _SHORT_NAMES.get(match.away_name if home else match.home_name,
                                match.away_name if home else match.home_name)
         hours = 24
         if match.starts_at is not None:
-            # Discord polls run in whole hours, 1 to 768. Round up so voting
-            # stays open until kickoff.
-            seconds = (match.starts_at - now).total_seconds()
-            hours = max(1, min(768, int(-(-seconds // 3600))))
+            # Aim to close POLL_CLOSE_BEFORE_KICKOFF ahead of kickoff. Discord
+            # polls run in whole hours (1 to 768), so round to the nearest hour:
+            # the poll closes within 30 minutes either side of that target.
+            seconds = (match.starts_at - POLL_CLOSE_BEFORE_KICKOFF - now).total_seconds()
+            hours = max(1, min(768, round(seconds / 3600)))
         poll = discord.Poll(question="How does this one end?", duration=timedelta(hours=hours))
         poll.add_answer(text="Whitecaps win", emoji="\U0001f535")
         poll.add_answer(text="Draw", emoji="\u26aa")

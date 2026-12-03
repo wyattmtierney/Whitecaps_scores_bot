@@ -111,11 +111,19 @@ def test_away_opener_copy():
     assert embed.description.startswith("On the road at America First Field.")
 
 
-def test_poll_closes_at_kickoff_and_names_the_opponent():
-    now = KICKOFF - timedelta(hours=11, minutes=20)
-    poll = MatchTracker.build_prediction_poll(_match(), now=now)
-    assert poll.duration == timedelta(hours=12)  # rounded up, still open at kickoff
+def test_poll_closes_about_an_hour_before_kickoff_and_names_the_opponent():
+    # Thread opens 12h before kickoff: 11h poll, closes 1h before.
+    poll = MatchTracker.build_prediction_poll(_match(), now=KICKOFF - timedelta(hours=12))
+    assert poll.duration == timedelta(hours=11)
     assert [a.text for a in poll.answers] == ["Whitecaps win", "Draw", "Seattle win"]
+
+
+def test_poll_close_lands_within_half_an_hour_of_target():
+    for minutes_before in (150, 200, 389, 431, 719, 725):
+        now = KICKOFF - timedelta(minutes=minutes_before)
+        closes = now + MatchTracker.build_prediction_poll(_match(), now=now).duration
+        gap = KICKOFF - closes
+        assert timedelta(minutes=30) <= gap <= timedelta(minutes=90), (minutes_before, gap)
 
 
 def test_poll_duration_is_within_discord_limits():
