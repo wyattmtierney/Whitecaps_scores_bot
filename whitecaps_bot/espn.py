@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -21,6 +23,7 @@ from whitecaps_bot.apifootball import (
 )
 
 
+logger = logging.getLogger("whitecaps_bot.espn")
 ESPN_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
 ESPN_SUMMARY_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary"
 ESPN_STANDINGS_URL = "https://site.api.espn.com/apis/v2/sports/soccer/usa.1/standings"
@@ -126,6 +129,19 @@ def _clock_elapsed(clock: dict) -> int | None:
     return None
 
 
+# aiohttp's default "Python/3.x aiohttp/3.x" agent is the kind of client
+# ESPN's CDN tends to turn away. Identify as an ordinary JSON client.
+REQUEST_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; VWFCLiveBot/1.0; +https://github.com/wyattmtierney/whitecaps_scores_bot)",
+    "Accept": "application/json",
+}
+
+
+def _brief(exc: BaseException) -> str:
+    status = getattr(exc, "status", None)
+    return f"HTTP {status}" if status else type(exc).__name__
+
+
 @dataclass(frozen=True)
 class EspnFixtureRef:
     event_id: str
@@ -141,7 +157,7 @@ class EspnClient:
 
     async def _get(self, url: str, params: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession(timeout=self._timeout)
+            self._session = aiohttp.ClientSession(timeout=self._timeout, headers=REQUEST_HEADERS)
         # A per-request timeout lets live-match polling fail fast instead of
         # waiting the default 15s on a slow ESPN response.
         kwargs: dict[str, Any] = {"params": params}
@@ -283,16 +299,27 @@ class EspnClient:
         candidates: list[EspnFixtureRef] = []
 
         # Public-ESPN-API docs show team-filtered scoreboard usage.
+        # ESPN sometimes rejects one day's query (403 since Dec 2026, usually
+        # yesterday's date). Skip that day rather than throw away the other
+        # four; only give up if every day fails.
+        failures: list[BaseException] = []
         for offset in (-1, 0, 1, 2, 3):
             day = now + timedelta(days=offset)
-            payload = await self._get(
-                ESPN_SCOREBOARD_URL, {"dates": day.strftime("%Y%m%d"), "team": self.team_id}, timeout=timeout
-            )
+            try:
+                payload = await self._get(
+                    ESPN_SCOREBOARD_URL, {"dates": day.strftime("%Y%m%d"), "team": self.team_id}, timeout=timeout
+                )
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                failures.append(exc)
+                logger.warning("ESPN scoreboard for %s failed (%s); skipping that day", day.isoformat(), _brief(exc))
+                continue
             for event in payload.get("events", []):
                 match = self._extract_match(event)
                 if match is not None:
                     candidates.append(EspnFixtureRef(event_id=str(event.get("id")), match=match))
 
+        if len(failures) == 5:
+            raise failures[-1]
         if not candidates:
             return None, None
 
