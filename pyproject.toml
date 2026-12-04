@@ -17,4 +17,4 @@ dependencies = [
 packages = ["whitecaps_bot"]
 
 [tool.setuptools.package-data]
-whitecaps_bot = ["assets/fonts/*"]
+whitecaps_bot = ["assets/fonts/*", "assets/*.png"]

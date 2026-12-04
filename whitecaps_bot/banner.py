@@ -23,14 +23,23 @@ logger = logging.getLogger("whitecaps_bot.banner")
 FONTS = Path(__file__).parent / "assets" / "fonts"
 PT = ZoneInfo("America/Vancouver")
 
-W, H = 1200, 600
+W, H = 1280, 720
+BAND_Y = 560                  # Southsiders band along the bottom
+_SHORT_LABELS = {
+    "San Jose Earthquakes": "San Jose", "Seattle Sounders FC": "Seattle", "Real Salt Lake": "RSL",
+    "Los Angeles FC": "LAFC", "LA Galaxy": "LA Galaxy", "Portland Timbers": "Portland",
+}
 NAVY = (0, 36, 93)            # Whitecaps navy #00245D
 SKY = (157, 194, 234)         # Whitecaps light blue #9DC2EA
 WHITE = (255, 255, 255)
 FALLBACK_OPP = (58, 63, 71)
-CREST = 210
-HEADER = (0, 24, 66, 255)
-FOOTER_BAND = (0, 17, 46, 255)
+# Vancouver Southsiders brand, sampled from their match-day posts.
+SS_NAVY = (0x1C, 0x1D, 0x3D)       # poster background
+SS_INK = (0x0A, 0x0A, 0x2A)        # darkest navy, for text on light blue
+SS_SKY = (0x9B, 0xBB, 0xE1)        # light blue
+SS_OFFWHITE = (0xEA, 0xEC, 0xF2)   # headline white
+ROUNDEL = Path(__file__).parent / "assets" / "southsiders-roundel.png"
+STADIUM_ART = Path(__file__).parent / "assets" / "bc-place-lines.png"
 LOGO_TIMEOUT = aiohttp.ClientTimeout(total=5)
 
 
@@ -64,14 +73,18 @@ def _distance(a: tuple[int, int, int], b: tuple[int, int, int]) -> float:
     return sum((x - y) ** 2 for x, y in zip(a, b)) ** 0.5
 
 
-def opponent_color(primary: str, alternate: str) -> tuple[int, int, int]:
-    """The opponent's colour for their half: readable under white text and
-    clearly different from Whitecaps navy."""
+def opponent_color(primary: str, alternate: str, avoid_navy: bool = True) -> tuple[int, int, int]:
+    """The opponent's colour: dark enough for white lines and text.
+
+    ``avoid_navy`` skips colours close to Whitecaps navy, for layouts that
+    put navy right beside the opponent (the lineup graphics). The banner's
+    Whitecaps side is off-white, so it passes False and keeps a blue
+    opponent's real colour."""
     for raw in (primary, alternate):
         rgb = _hex(raw)
         if rgb is None:
             continue
-        if _distance(rgb, NAVY) < 90:
+        if avoid_navy and _distance(rgb, NAVY) < 90:
             continue  # too close to our side, the split would disappear
         if _luma(rgb) > 0.6:
             # Very light colours (white, yellow) can't carry white text; darken.
@@ -97,17 +110,91 @@ async def _fetch(session: aiohttp.ClientSession, url: str) -> bytes | None:
         return None
 
 
-def _crest(raw: bytes | None, label: str, ring: tuple[int, int, int]) -> Image.Image:
-    """A crest on a white disc, or the team's initials if the PNG is missing."""
-    size = CREST + 60
-    tile = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    shadow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    ImageDraw.Draw(shadow).ellipse((14, 22, size - 14, size - 6), fill=(0, 0, 0, 110))
-    tile.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(10)))
-    d = ImageDraw.Draw(tile)
-    d.ellipse((10, 10, size - 10, size - 10), fill=WHITE + (255,))
-    d.ellipse((10, 10, size - 10, size - 10), outline=ring + (255,), width=6)
+def _initials(name: str) -> str:
+    words = [w for w in name.split() if w.lower() not in ("fc", "sc", "cf", "the")]
+    return "".join(w[0] for w in words[:3]).upper() or name[:3].upper()
 
+
+def _vfont(name: str, size: int, style: str = "Bold") -> ImageFont.FreeTypeFont:
+    """A weight of one of the variable Southsiders fonts (Big Shoulders, Work Sans)."""
+    font = ImageFont.truetype(str(FONTS / name), size)
+    try:
+        font.set_variation_by_name(style)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return font
+
+
+def _bc_place(size: tuple[int, int], color: tuple[int, int, int, int]) -> Image.Image:
+    """Faint line drawing of BC Place from above: the oval bowl, the ring of
+    masts around the roof, cables running in to the oval roof opening, and
+    the pitch inside."""
+    import math
+
+    w, h = size
+    layer = Image.new("RGBA", size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    cx, cy = w / 2, h * 0.60
+    outer = (w * 0.56, h * 0.42)       # roof rim
+    inner = (w * 0.25, h * 0.15)       # roof opening
+    wall = h * 0.20                    # facade height below the rim
+
+    def pt(rx: float, ry: float, deg: float, dy: float = 0.0) -> tuple[float, float]:
+        a = math.radians(deg)
+        return cx + math.cos(a) * rx, cy + math.sin(a) * ry + dy
+
+    # Facade: rim, base, and the vertical ribs between (front half only).
+    d.ellipse((cx - outer[0], cy - outer[1], cx + outer[0], cy + outer[1]), outline=color, width=3)
+    d.arc((cx - outer[0], cy - outer[1] + wall, cx + outer[0], cy + outer[1] + wall), 0, 180, fill=color, width=3)
+    for deg in range(0, 181, 10):
+        d.line((pt(*outer, deg), pt(*outer, deg, wall)), fill=color, width=2)
+    # Roof opening and the cables that carry the roof.
+    d.ellipse((cx - inner[0], cy - inner[1], cx + inner[0], cy + inner[1]), outline=color, width=3)
+    masts = 36
+    for k in range(masts):
+        deg = k * 360 / masts
+        base = pt(*outer, deg)
+        top = (base[0], base[1] - h * 0.07)          # mast rising above the rim
+        d.line((base, top), fill=color, width=3)
+        d.line((top, pt(*inner, deg)), fill=color, width=2)   # cable to the opening
+        d.line((base, pt(*inner, deg)), fill=color, width=1)  # roof panel seam
+    # Pitch seen through the opening.
+    px, py = inner[0] * 0.72, inner[1] * 0.62
+    d.rectangle((cx - px, cy - py, cx + px, cy + py), outline=color, width=2)
+    d.line((cx, cy - py, cx, cy + py), fill=color, width=2)
+    d.ellipse((cx - 26, cy - 12, cx + 26, cy + 12), outline=color, width=2)
+    return layer
+
+
+def _stadium_layer(size: tuple[int, int], color: tuple[int, int, int], opacity: float) -> Image.Image:
+    """BC Place line art (Wyatt's interior drawing) tinted one colour.
+
+    Falls back to the simple drawn outline if the asset is missing."""
+    try:
+        lines = Image.open(STADIUM_ART).convert("L")
+    except OSError:
+        return _bc_place(size, color + (int(255 * opacity),))
+    if lines.size != size:
+        lines = lines.resize(size, Image.LANCZOS)
+    layer = Image.new("RGBA", size, color + (0,))
+    layer.putalpha(lines.point(lambda v: int(v * opacity)))
+    return layer
+
+
+def _grain(size: tuple[int, int], strength: int = 10) -> Image.Image:
+    """Light print grain, like the halftone texture on the club posts."""
+    import random
+
+    rng = random.Random(1999)
+    w, h = size
+    small = Image.new("L", (w // 2, h // 2))
+    small.putdata([128 + rng.randint(-strength, strength) for _ in range((w // 2) * (h // 2))])
+    small = small.resize(size, Image.NEAREST)
+    return Image.merge("RGBA", (small, small, small, Image.new("L", size, 26)))
+
+
+def _crest_cutout(raw: bytes | None, label: str, ring: tuple[int, int, int], size: int) -> Image.Image:
+    """The crest on its own (no disc), or a lettered disc if the PNG is missing."""
     logo = None
     if raw:
         try:
@@ -115,17 +202,70 @@ def _crest(raw: bytes | None, label: str, ring: tuple[int, int, int]) -> Image.I
         except OSError:
             logo = None
     if logo is not None:
-        logo.thumbnail((CREST - 40, CREST - 40), Image.LANCZOS)
-        tile.alpha_composite(logo, ((size - logo.width) // 2, (size - logo.height) // 2))
-    else:
-        font = _font("Anton-Regular.ttf", 96)
-        d.text((size / 2, size / 2), label, font=font, fill=ring + (255,), anchor="mm")
+        bbox = logo.getbbox()
+        if bbox:
+            logo = logo.crop(bbox)
+        logo.thumbnail((size, size), Image.LANCZOS)
+        return logo
+    tile = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(tile)
+    d.ellipse((8, 8, size - 8, size - 8), fill=WHITE + (255,), outline=ring + (255,), width=8)
+    d.text((size / 2, size / 2), label, font=_font("Anton-Regular.ttf", size // 3), fill=ring + (255,), anchor="mm")
     return tile
 
 
-def _initials(name: str) -> str:
-    words = [w for w in name.split() if w.lower() not in ("fc", "sc", "cf", "the")]
-    return "".join(w[0] for w in words[:3]).upper() or name[:3].upper()
+def _place(img: Image.Image, crest: Image.Image, cx: int, cy: int, glow: tuple[int, int, int, int] | None) -> None:
+    """Paste a crest centred on (cx, cy) with a soft shadow and optional halo."""
+    pad = 40
+    canvas = Image.new("RGBA", (crest.width + pad * 2, crest.height + pad * 2), (0, 0, 0, 0))
+    alpha = crest.getchannel("A")
+    if glow is not None:
+        halo = Image.new("RGBA", canvas.size, glow[:3] + (0,))
+        halo.putalpha(Image.new("L", canvas.size, 0))
+        mask = Image.new("L", canvas.size, 0)
+        mask.paste(alpha, (pad, pad))
+        mask = mask.filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.GaussianBlur(14))
+        halo.putalpha(mask.point(lambda v: v * glow[3] // 255))
+        canvas.alpha_composite(halo)
+    shadow_mask = Image.new("L", canvas.size, 0)
+    shadow_mask.paste(alpha, (pad + 6, pad + 12))
+    shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    shadow.putalpha(shadow_mask.filter(ImageFilter.GaussianBlur(10)).point(lambda v: v * 110 // 255))
+    canvas.alpha_composite(shadow)
+    canvas.alpha_composite(crest, (pad, pad))
+    img.alpha_composite(canvas, (cx - canvas.width // 2, cy - canvas.height // 2))
+
+
+def _tracked_width(text: str, font: ImageFont.FreeTypeFont, tracking: float) -> float:
+    return sum(font.getlength(ch) for ch in text) + tracking * max(0, len(text) - 1)
+
+
+def _tracked(
+    d: ImageDraw.ImageDraw, x: float, y: float, text: str, font: ImageFont.FreeTypeFont,
+    fill: tuple[int, ...], tracking: float, align: str = "left",
+) -> None:
+    """Letter-spaced text, like the monospace labels on the club posts."""
+    if align == "right":
+        x -= _tracked_width(text, font, tracking)
+    for ch in text:
+        d.text((x, y), ch, font=font, fill=fill, anchor="lm")
+        x += font.getlength(ch) + tracking
+
+
+def _dotted(d: ImageDraw.ImageDraw, x0: float, x1: float, y: float, color: tuple[int, ...]) -> None:
+    x = x0
+    while x < x1:
+        d.line((x, y, min(x + 3, x1), y), fill=color, width=2)
+        x += 7
+
+
+def _team_bar(d: ImageDraw.ImageDraw, cx: float, y: float, colors: tuple[tuple[int, int, int], ...]) -> None:
+    """The two-tone team-colour bar the club posts put under team names."""
+    width, height = 300, 10
+    x0 = cx - width / 2
+    step = width / len(colors)
+    for i, c in enumerate(colors):
+        d.rectangle((x0 + i * step, y, x0 + (i + 1) * step, y + height), fill=c + (255,))
 
 
 def compose(
@@ -133,60 +273,106 @@ def compose(
     wc_crest: bytes | None,
     opp_crest: bytes | None,
 ) -> bytes:
-    """Draw the banner and return PNG bytes. Pure: no network."""
+    """Draw the banner and return PNG bytes. Pure: no network.
+
+    Broadcast-style split: Whitecaps on Southsiders light blue at left,
+    opponent on their own colour at right, a steep diagonal between them and
+    a faint BC Place drawing behind. Team names sit over two-tone colour
+    bars. Along the bottom, a Southsiders navy band in the style of their
+    posts: compass roundel, blackletter "Match Day", and date, kickoff and
+    venue in spaced monospace over dotted rules.
+    """
     wc_home = _whitecaps_is_home(match)
     opp_name = match.away_name if wc_home else match.home_name
-    opp_rgb = opponent_color(
-        match.away_color if wc_home else match.home_color,
-        match.away_alt_color if wc_home else match.home_alt_color,
-    )
+    opp_primary = match.away_color if wc_home else match.home_color
+    opp_alt = match.away_alt_color if wc_home else match.home_alt_color
+    opp_rgb = opponent_color(opp_primary, opp_alt, avoid_navy=False)
+    alt_rgb = _hex(opp_alt)
 
-    img = Image.new("RGBA", (W, H), NAVY + (255,))
+    art_h = BAND_Y
+    img = Image.new("RGBA", (W, H), SS_SKY + (255,))
+
+    # Opponent side, split on a steep diagonal (top right to bottom left).
+    top_x, bottom_x = int(W * 0.64), int(W * 0.36)
+    right_mask = Image.new("L", (W, art_h), 0)
+    ImageDraw.Draw(right_mask).polygon([(top_x, 0), (W, 0), (W, art_h), (bottom_x, art_h)], fill=255)
+    img.paste(Image.new("RGBA", (W, art_h), opp_rgb + (255,)), (0, 0), right_mask)
+
+    # BC Place drawing: navy on the light-blue side, white on the colour side.
+    blank = Image.new("RGBA", (W, art_h), (0, 0, 0, 0))
+    left_mask = right_mask.point(lambda v: 255 - v)
+    img.alpha_composite(Image.composite(_stadium_layer((W, art_h), SS_INK, 0.30), blank, left_mask))
+    img.alpha_composite(Image.composite(_stadium_layer((W, art_h), WHITE, 0.34), blank, right_mask))
+
+    # Centre-spot mark where the diagonal crosses the middle.
     d = ImageDraw.Draw(img)
+    mx, my = (top_x + bottom_x) // 2, int(art_h * 0.42)
+    d.ellipse((mx - 18, my - 18, mx + 18, my + 18), outline=(255, 255, 255, 220), width=3)
+    d.line((mx, my - 30, mx, my + 30), fill=(255, 255, 255, 220), width=3)
 
-    # Middle band: navy left, opponent right, split on a diagonal with a
-    # light-blue seam. Header and kickoff sit on solid strips above and below
-    # so the seam never runs through text.
-    top_h, bottom_y = 92, 412
-    mid = W // 2
-    slant = 70
-    d.polygon([(mid + slant, top_h), (W, top_h), (W, bottom_y), (mid - slant, bottom_y)], fill=opp_rgb + (255,))
-    d.line([(mid + slant, top_h), (mid - slant, bottom_y)], fill=SKY + (255,), width=10)
-    d.rectangle((0, 0, W, top_h), fill=HEADER)
-    d.rectangle((0, bottom_y, W, H), fill=FOOTER_BAND)
-    d.rectangle((0, top_h - 4, W, top_h), fill=SKY + (255,))
-    d.rectangle((0, bottom_y, W, bottom_y + 4), fill=SKY + (255,))
-
-    # Round name across the top.
-    headline = (match.headline or "MLS Match Day").upper()
-    d.text((W / 2, top_h / 2 - 2), headline, font=_font("DMSans.ttf", 30, weight=700), fill=SKY + (255,), anchor="mm")
-
-    # Crests, centred in each half of the middle band.
-    cy = (top_h + bottom_y) // 2
-    wc_tile = _crest(wc_crest, "VAN", NAVY)
+    # Crests, then team names over colour bars.
+    crest_size = 290
+    cy = int(art_h * 0.40)
+    lx, rx = int(W * 0.24), int(W * 0.77)
     opp_abbr = (match.away_abbr if wc_home else match.home_abbr) or _initials(opp_name)
-    opp_tile = _crest(opp_crest, opp_abbr.upper()[:4], opp_rgb if _luma(opp_rgb) < 0.6 else NAVY)
-    img.alpha_composite(wc_tile, (mid // 2 - wc_tile.width // 2 - 30, cy - wc_tile.height // 2))
-    img.alpha_composite(opp_tile, (mid + mid // 2 - opp_tile.width // 2 + 30, cy - opp_tile.height // 2))
+    wc_tile = _crest_cutout(wc_crest, "VAN", SS_INK, crest_size)
+    opp_tile = _crest_cutout(opp_crest, opp_abbr.upper()[:4], opp_rgb if _luma(opp_rgb) < 0.6 else SS_INK, crest_size)
+    _place(img, wc_tile, lx, cy, glow=None)
+    # A soft light halo keeps a dark crest readable on its own dark colour.
+    _place(img, opp_tile, rx, cy, glow=(255, 255, 255, 70))
 
-    # "VS" (home) or "AT" (away) in a badge on the seam.
     d = ImageDraw.Draw(img)
-    r = 64
-    d.ellipse((mid - r, cy - r, mid + r, cy + r), fill=NAVY + (255,), outline=SKY + (255,), width=6)
-    d.text((mid, cy - 2), "VS" if wc_home else "AT", font=_font("Anton-Regular.ttf", 58), fill=WHITE + (255,), anchor="mm")
+    name_font = _vfont("WorkSans.ttf", 40, "Medium")
+    name_y = int(art_h * 0.83)
+    opp_label = _SHORT_LABELS.get(opp_name, opp_name).upper()
+    while name_font.getlength(opp_label) > 380 and name_font.size > 24:
+        name_font = _vfont("WorkSans.ttf", name_font.size - 2, "Medium")
+    d.text((lx, name_y), "WHITECAPS", font=_vfont("WorkSans.ttf", 40, "Medium"), fill=SS_INK + (255,), anchor="mm")
+    d.text((rx, name_y), opp_label, font=name_font, fill=WHITE + (255,), anchor="mm")
+    _team_bar(d, lx, name_y + 30, (SS_INK, WHITE))
+    second = alt_rgb if alt_rgb and _distance(alt_rgb, opp_rgb) > 60 else WHITE
+    _team_bar(d, rx, name_y + 30, (WHITE, second) if second != WHITE else (WHITE,))
 
-    # Kickoff, big, and venue under it.
+    # Southsiders band.
+    d.rectangle((0, BAND_Y, W, H), fill=SS_NAVY + (255,))
+    band_top, band_h = BAND_Y, H - BAND_Y
+    try:
+        roundel = Image.open(ROUNDEL).convert("RGBA")
+        roundel.thumbnail((band_h - 36, band_h - 36), Image.LANCZOS)
+        img.alpha_composite(roundel, (40, band_top + (band_h - roundel.height) // 2))
+        text_x = 40 + roundel.width + 28
+    except OSError:
+        text_x = 44
+    d = ImageDraw.Draw(img)
+    col_x0, col_x1 = 790, W - 44
+    kicker = (match.headline or "Major League Soccer").upper()
+    mono = _font("IBMPlexMono-Medium.ttf", 16)
+    while _tracked_width(kicker, mono, 4) > col_x0 - text_x - 40 and mono.size > 11:
+        mono = _font("IBMPlexMono-Medium.ttf", mono.size - 1)
+    _tracked(d, text_x + 2, band_top + 36, kicker, mono, SS_SKY + (255,), tracking=4)
+    d.text((text_x, band_top + 92), "Match Day", font=_font("UnifrakturMaguntia.ttf", 70),
+           fill=SS_OFFWHITE + (255,), anchor="lm")
+
+    # Details, right-hand column, poster style: label left, value right.
     if match.starts_at is not None:
         local = match.starts_at.astimezone(PT)
-        hour = local.strftime("%I").lstrip("0")
-        when = f"{local.strftime('%a %b').upper()} {local.day}  \u2022  {hour}:{local.strftime('%M %p')} PT"
+        when = f"{local.strftime('%a %b').upper()} {local.day}, {local.strftime('%I:%M %p').lstrip('0')} K.O."
     else:
         when = "KICKOFF TBC"
-    d.text((W / 2, 488), when, font=_font("Anton-Regular.ttf", 70), fill=WHITE + (255,), anchor="mm")
-    if match.venue:
-        d.text((W / 2, 556), match.venue, font=_font("DMSans.ttf", 28, weight=500),
-               fill=(205, 220, 240, 255), anchor="mm")
+    rows = [("DATE/TIME", when), ("VENUE", (match.venue or "TBC").upper())]
+    label_font = _font("IBMPlexMono-Regular.ttf", 15)
+    value_font = _font("IBMPlexMono-Medium.ttf", 22)
+    for i, (label, value) in enumerate(rows):
+        y = band_top + 38 + i * 50
+        while _tracked_width(value, value_font, 1.5) > col_x1 - col_x0 - 130 and value_font.size > 14:
+            value_font = _font("IBMPlexMono-Medium.ttf", value_font.size - 1)
+        _tracked(d, col_x0, y, label, label_font, SS_SKY + (255,), tracking=2)
+        _tracked(d, col_x1, y, value, value_font, SS_OFFWHITE + (255,), tracking=1.5, align="right")
+        _dotted(d, col_x0, col_x1, y + 22, SS_SKY + (120,))
+    _tracked(d, col_x1, H - 24, "VANCOUVERSOUTHSIDERS.CA", _font("IBMPlexMono-Regular.ttf", 13),
+             SS_SKY + (200,), tracking=4, align="right")
 
+    img.alpha_composite(_grain((W, H)))
     out = io.BytesIO()
     img.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()

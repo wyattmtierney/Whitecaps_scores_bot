@@ -32,23 +32,56 @@ def _png(color=(200, 30, 60, 255)):
     return out.getvalue()
 
 
-def test_banner_is_a_1200x600_png_with_and_without_crests():
+def _near(rgb, target, tol=12):
+    return all(abs(a - b) <= tol for a, b in zip(rgb, target))
+
+
+def _side_colour(img, box):
+    """Typical background colour of a patch: the median, which the faint
+    stadium lines and grain don't move far."""
+    from PIL import ImageStat
+    return tuple(int(v) for v in ImageStat.Stat(img.crop(box)).median)
+
+
+LEFT_PATCH, RIGHT_PATCH = (0, 0, 120, 60), (1160, 0, 1280, 60)
+
+
+def test_banner_is_a_1280x720_png_with_and_without_crests():
     for crests in ((_png(), _png()), (None, None), (b"not a png", None)):
         img = Image.open(io.BytesIO(banner.compose(_match(), *crests)))
-        assert img.format == "PNG" and img.size == (1200, 600)
+        assert img.format == "PNG" and img.size == (1280, 720)
 
 
-def test_banner_halves_use_navy_and_opponent_colour():
+def test_banner_halves_and_southsiders_band():
     img = Image.open(io.BytesIO(banner.compose(_match(), None, None))).convert("RGB")
-    assert img.getpixel((40, 150)) == banner.NAVY            # Whitecaps side
-    assert img.getpixel((1160, 150)) == (0x5D, 0x97, 0x41)   # Seattle green
+    # Top corners sit clear of the crests; allow for the drawing and grain.
+    assert _near(_side_colour(img, LEFT_PATCH), banner.SS_SKY, tol=30)              # Whitecaps side
+    assert _near(_side_colour(img, RIGHT_PATCH), (0x5D, 0x97, 0x41), tol=30)        # Seattle green
+    # Southsiders band: navy, no gold anywhere in it.
+    band = img.crop((0, banner.BAND_Y, 1280, 720))
+    assert _near(band.getpixel((640, 150)), banner.SS_NAVY, tol=24)
+    gold = (0xB8, 0x98, 0x2A)
+    assert not any(_near(px, gold, tol=30) for px in band.getdata())
+
+
+def test_banner_uses_the_southsiders_roundel():
+    assert banner.ROUNDEL.exists()
+    mark = Image.open(banner.ROUNDEL)
+    assert mark.mode == "RGBA" and mark.getchannel("A").getextrema()[0] == 0
 
 
 def test_whitecaps_stay_on_the_left_when_away():
     away = _match(home="Real Salt Lake", away="Vancouver Whitecaps", home_color="b30838", away_color="00245d")
     img = Image.open(io.BytesIO(banner.compose(away, None, None))).convert("RGB")
-    assert img.getpixel((40, 150)) == banner.NAVY
-    assert img.getpixel((1160, 150)) == (0xB3, 0x08, 0x38)
+    assert _near(_side_colour(img, LEFT_PATCH), banner.SS_SKY, tol=30)
+    assert _near(_side_colour(img, RIGHT_PATCH), (0xB3, 0x08, 0x38), tol=30)
+
+
+def test_banner_keeps_a_navy_blue_opponent_colour():
+    # The Whitecaps side is light blue, not navy, so a blue opponent keeps its blue.
+    sj = _match(away="San Jose Earthquakes", away_color="0d4c92", away_alt_color="000000")
+    img = Image.open(io.BytesIO(banner.compose(sj, None, None))).convert("RGB")
+    assert _near(_side_colour(img, RIGHT_PATCH), (0x0D, 0x4C, 0x92), tol=30)
 
 
 def test_opponent_colour_avoids_navy_and_pale_colours():
@@ -66,7 +99,7 @@ def test_render_banner_survives_crest_download_failure(monkeypatch):
 
     monkeypatch.setattr(banner, "_fetch", boom)
     png = asyncio.run(banner.render_banner(_match()))
-    assert png and Image.open(io.BytesIO(png)).size == (1200, 600)
+    assert png and Image.open(io.BytesIO(png)).size == (1280, 720)
 
 
 def test_render_banner_returns_none_instead_of_raising(monkeypatch):
@@ -196,3 +229,12 @@ def test_preview_posts_every_post_type_in_order(monkeypatch):
         assert "Substitution" in titles[5]
         assert titles[6] == "⚽ GOOOAL! Whitecaps lead 2–1"
         assert titles[7] == "\U0001f3c1 Full time. Whitecaps win 2–1"
+
+
+def test_bc_place_drawing_is_used_and_has_a_fallback(monkeypatch, tmp_path):
+    art = Image.open(banner.STADIUM_ART)
+    assert art.mode == "L" and art.size == (1280, banner.BAND_Y)
+    # Missing asset: the drawn outline stands in, and the banner still renders.
+    monkeypatch.setattr(banner, "STADIUM_ART", tmp_path / "missing.png")
+    img = Image.open(io.BytesIO(banner.compose(_match(), None, None)))
+    assert img.size == (1280, 720)
