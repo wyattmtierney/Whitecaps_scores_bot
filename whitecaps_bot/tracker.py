@@ -451,7 +451,8 @@ class MatchTracker:
             color = (opp_rgb[0] << 16) | (opp_rgb[1] << 8) | opp_rgb[2]
             embeds.append(team_embed(theirs, "lineup-opponent.png", f"{opp_short} XI", color))
             files.append(discord.File(
-                io.BytesIO(lineup_graphic.compose(theirs, match, lineup_graphic.palette_for(opp_rgb))),
+                io.BytesIO(lineup_graphic.compose(theirs, match, lineup_graphic.palette_for(
+                    opp_rgb, match.away_alt_color if wc_home else match.home_alt_color))),
                 filename="lineup-opponent.png",
             ))
         MatchTracker._finish(embeds[-1])

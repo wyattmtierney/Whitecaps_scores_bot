@@ -199,3 +199,18 @@ def test_new_fixture_resets_lineup_flag():
     tracker.lineup_posted = True
     tracker.reset_for_new_fixture(999, KICKOFF)
     assert tracker.lineup_posted is False
+
+
+def test_southsiders_style_and_team_accents():
+    from whitecaps_bot import banner
+    from whitecaps_bot.lineup import WHITECAPS, palette_for
+
+    img = Image.open(io.BytesIO(compose(EspnClient.parse_lineups(_payload())[0], _match()))).convert("RGB")
+    assert all(abs(a - b) <= 24 for a, b in zip(img.getpixel((20, 20)), banner.SS_NAVY))   # navy base
+    assert WHITECAPS.bar == (banner.SS_SKY, banner.WHITE)
+    sj = palette_for((0x1A, 0x56, 0xC8), "000000")
+    assert sj.bar == ((0x1A, 0x56, 0xC8), banner.WHITE)      # black second colour -> white
+    rsl = palette_for((0xB3, 0x08, 0x38), "f1c400")
+    assert rsl.bar == ((0xB3, 0x08, 0x38), (0xF1, 0xC4, 0x00))
+    dark = palette_for((0x10, 0x10, 0x20))
+    assert banner._luma(dark.accent) >= 0.32                 # lifted so it reads on navy
