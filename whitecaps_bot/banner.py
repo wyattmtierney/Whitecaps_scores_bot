@@ -73,23 +73,22 @@ def _distance(a: tuple[int, int, int], b: tuple[int, int, int]) -> float:
     return sum((x - y) ** 2 for x, y in zip(a, b)) ** 0.5
 
 
-def opponent_color(primary: str, alternate: str, avoid_navy: bool = True) -> tuple[int, int, int]:
-    """The opponent's colour: dark enough for white lines and text.
+def opponent_color(primary: str, alternate: str) -> tuple[int, int, int]:
+    """The opponent's colour, dark enough to carry white text and lines.
 
-    ``avoid_navy`` skips colours close to Whitecaps navy, for layouts that
-    put navy right beside the opponent (the lineup graphics). The banner's
-    Whitecaps side is off-white, so it passes False and keeps a blue
-    opponent's real colour."""
-    for raw in (primary, alternate):
-        rgb = _hex(raw)
-        if rgb is None:
-            continue
-        if avoid_navy and _distance(rgb, NAVY) < 90:
-            continue  # too close to our side, the split would disappear
-        if _luma(rgb) > 0.6:
-            # Very light colours (white, yellow) can't carry white text; darken.
-            rgb = tuple(int(c * 0.55) for c in rgb)  # type: ignore[assignment]
-        return rgb
+    Prefers their primary, then their alternate, as long as it isn't very
+    light. Only if both are light (white, pale yellow) is one darkened.
+    Navy-like blues are kept: every layout now shows the opponent on navy
+    or next to light blue, with white outlines, so they stay distinct.
+    (ESPN lists San Jose as 003da6 / ffffff; an earlier "too close to
+    navy" rule turned them grey.)"""
+    parsed = [rgb for rgb in (_hex(primary), _hex(alternate)) if rgb is not None]
+    for rgb in parsed:
+        if _luma(rgb) <= 0.6:
+            return rgb
+    if parsed:
+        # Very light colours can't carry white text; darken the first.
+        return tuple(int(c * 0.55) for c in parsed[0])  # type: ignore[return-value]
     return FALLBACK_OPP
 
 
@@ -294,7 +293,7 @@ def compose(
     opp_name = match.away_name if wc_home else match.home_name
     opp_primary = match.away_color if wc_home else match.home_color
     opp_alt = match.away_alt_color if wc_home else match.home_alt_color
-    opp_rgb = opponent_color(opp_primary, opp_alt, avoid_navy=False)
+    opp_rgb = opponent_color(opp_primary, opp_alt)
     alt_rgb = _hex(opp_alt)
 
     art_h = BAND_Y
@@ -335,7 +334,11 @@ def compose(
     # White plus their second colour. With no distinct second colour from
     # ESPN, white plus their primary; the keyline keeps the primary visible
     # on their own background.
-    second = alt_rgb if alt_rgb and _distance(alt_rgb, opp_rgb) > 60 else opp_rgb
+    # A white (or near-white) second colour is pointless beside the white
+    # half, so their main colour is used instead: San Jose's ESPN second
+    # colour is ffffff, which made the bar all white.
+    usable = alt_rgb and _distance(alt_rgb, opp_rgb) > 60 and _distance(alt_rgb, WHITE) > 60
+    second = alt_rgb if usable else opp_rgb
     _team_bar(d, rx, name_y + 30, (WHITE, second), keyline=WHITE)
 
     # Southsiders band.

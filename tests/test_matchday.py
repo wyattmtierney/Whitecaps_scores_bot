@@ -84,10 +84,14 @@ def test_banner_keeps_a_navy_blue_opponent_colour():
     assert _near(_side_colour(img, RIGHT_PATCH), (0x0D, 0x4C, 0x92), tol=30)
 
 
-def test_opponent_colour_avoids_navy_and_pale_colours():
-    # A navy-ish opponent falls back to its alternate colour.
-    assert banner.opponent_color("002a5c", "e31b23") == (0xE3, 0x1B, 0x23)
-    # White gets darkened so white text still reads.
+def test_opponent_colour_keeps_blues_and_avoids_pale_colours():
+    # San Jose as ESPN lists them: blue primary, white alternate -> blue.
+    assert banner.opponent_color("003da6", "ffffff") == (0x00, 0x3D, 0xA6)
+    # A navy-like blue is kept (it used to be rejected and turned grey).
+    assert banner.opponent_color("002a5c", "e31b23") == (0x00, 0x2A, 0x5C)
+    # White primary: use the alternate before darkening anything.
+    assert banner.opponent_color("ffffff", "d81022") == (0xD8, 0x10, 0x22)
+    # Both light: darkened so white text still reads.
     assert banner._luma(banner.opponent_color("ffffff", "")) < 0.6
     # Nothing usable: neutral grey.
     assert banner.opponent_color("", "") == banner.FALLBACK_OPP
@@ -261,3 +265,15 @@ def test_opponent_bar_is_white_plus_their_second_colour():
     assert _near(left, banner.WHITE, tol=26) and _near(right, (0x1A, 0x56, 0xC8), tol=26)
     # Keyline: white just below the primary half so it shows on its own colour.
     assert _near(img.getpixel((rx + 75, name_y + 30 + 12)), banner.WHITE, tol=26)
+
+
+
+def test_san_jose_real_espn_colours_on_banner_bar():
+    """Regression: ESPN gives San Jose 003da6 / ffffff; the bar was all white."""
+    name_y = int(banner.BAND_Y * 0.83)
+    rx = int(1280 * 0.77)
+    sj = _match(away="San Jose Earthquakes", away_color="003da6", away_alt_color="ffffff")
+    img = Image.open(io.BytesIO(banner.compose(sj, None, None))).convert("RGB")
+    left, right = _bar_colours(img, rx, name_y + 30)
+    assert _near(left, banner.WHITE, tol=26)
+    assert _near(right, (0x00, 0x3D, 0xA6), tol=26), right

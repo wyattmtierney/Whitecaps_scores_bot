@@ -235,3 +235,28 @@ def test_opponent_discs_are_in_their_own_colour():
     x = (left + right) / 2 - gap * 1.5
     px = img.getpixel((int(x) - 22, int(y) - 22))               # inside the disc, off the number
     assert all(abs(a - b) <= 26 for a, b in zip(px, (0x5D, 0x97, 0x41))), px
+
+
+
+def test_san_jose_real_espn_colours_in_lineup_message():
+    """Regression: ESPN gives San Jose 003da6 / ffffff; the lineup came out grey."""
+    from dataclasses import replace
+    from whitecaps_bot.lineup import PITCH, arrange
+
+    match = replace(_match(), away_name="San Jose Earthquakes", away_color="003da6", away_alt_color="ffffff")
+    payload = {"rosters": [
+        _espn_roster(WC, "home", "4-2-3-1", CODES_4231),
+        _espn_roster("San Jose Earthquakes", "away", "4-4-2", CODES_442),
+    ]}
+    embeds, files = MatchTracker.build_lineup_message(EspnClient.parse_lineups(payload), match)
+    assert embeds[1].color.value == 0x003DA6
+    img = Image.open(files[1].fp).convert("RGB")
+    sj_xi = EspnClient.parse_lineups(payload)[1]
+    rows = arrange(sj_xi)
+    left, top, right, bottom = PITCH
+    first_y, last_y = bottom - 118, top + 92
+    y = first_y - (first_y - last_y) / (len(rows) - 1)
+    gap = min((right - left - 80) / 4, 232)
+    x = (left + right) / 2 - gap * 1.5
+    px = img.getpixel((int(x) - 22, int(y) - 22))
+    assert all(abs(a - b) <= 26 for a, b in zip(px, (0x00, 0x3D, 0xA6))), px
