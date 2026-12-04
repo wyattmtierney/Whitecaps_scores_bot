@@ -259,11 +259,19 @@ def _dotted(d: ImageDraw.ImageDraw, x0: float, x1: float, y: float, color: tuple
         x += 7
 
 
-def _team_bar(d: ImageDraw.ImageDraw, cx: float, y: float, colors: tuple[tuple[int, int, int], ...]) -> None:
-    """The two-tone team-colour bar the club posts put under team names."""
+def _team_bar(
+    d: ImageDraw.ImageDraw, cx: float, y: float, colors: tuple[tuple[int, int, int], ...],
+    keyline: tuple[int, int, int] | None = None,
+) -> None:
+    """The two-tone team-colour bar the club posts put under team names.
+
+    ``keyline`` draws a thin outline so a team colour stays visible when the
+    bar sits on that same colour (the opponent's half of the banner)."""
     width, height = 300, 10
     x0 = cx - width / 2
     step = width / len(colors)
+    if keyline is not None:
+        d.rectangle((x0 - 3, y - 3, x0 + width + 3, y + height + 3), fill=keyline + (255,))
     for i, c in enumerate(colors):
         d.rectangle((x0 + i * step, y, x0 + (i + 1) * step, y + height), fill=c + (255,))
 
@@ -324,8 +332,11 @@ def compose(
     d.text((lx, name_y), "WHITECAPS", font=_vfont("WorkSans.ttf", 40, "Medium"), fill=SS_INK + (255,), anchor="mm")
     d.text((rx, name_y), opp_label, font=name_font, fill=WHITE + (255,), anchor="mm")
     _team_bar(d, lx, name_y + 30, (SS_INK, WHITE))
-    second = alt_rgb if alt_rgb and _distance(alt_rgb, opp_rgb) > 60 else WHITE
-    _team_bar(d, rx, name_y + 30, (WHITE, second) if second != WHITE else (WHITE,))
+    # White plus their second colour. With no distinct second colour from
+    # ESPN, white plus their primary; the keyline keeps the primary visible
+    # on their own background.
+    second = alt_rgb if alt_rgb and _distance(alt_rgb, opp_rgb) > 60 else opp_rgb
+    _team_bar(d, rx, name_y + 30, (WHITE, second), keyline=WHITE)
 
     # Southsiders band.
     d.rectangle((0, BAND_Y, W, H), fill=SS_NAVY + (255,))

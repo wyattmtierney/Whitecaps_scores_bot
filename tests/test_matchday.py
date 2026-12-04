@@ -238,3 +238,26 @@ def test_bc_place_drawing_is_used_and_has_a_fallback(monkeypatch, tmp_path):
     monkeypatch.setattr(banner, "STADIUM_ART", tmp_path / "missing.png")
     img = Image.open(io.BytesIO(banner.compose(_match(), None, None)))
     assert img.size == (1280, 720)
+
+
+def _bar_colours(img, cx, y):
+    """Colours along the middle of a team bar (left quarter, right quarter)."""
+    return img.getpixel((int(cx - 75), int(y + 5))), img.getpixel((int(cx + 75), int(y + 5)))
+
+
+def test_opponent_bar_is_white_plus_their_second_colour():
+    W = 1280
+    name_y = int(banner.BAND_Y * 0.83)
+    rx = int(W * 0.77)
+    # Seattle: green and blue.
+    sea = _match(away_color="5d9741", away_alt_color="005595")
+    img = Image.open(io.BytesIO(banner.compose(sea, None, None))).convert("RGB")
+    left, right = _bar_colours(img, rx, name_y + 30)
+    assert _near(left, banner.WHITE, tol=26) and _near(right, (0x00, 0x55, 0x95), tol=26)
+    # No usable second colour: white + their primary, never a single white stripe.
+    sj = _match(away="San Jose Earthquakes", away_color="1a56c8", away_alt_color="")
+    img = Image.open(io.BytesIO(banner.compose(sj, None, None))).convert("RGB")
+    left, right = _bar_colours(img, rx, name_y + 30)
+    assert _near(left, banner.WHITE, tol=26) and _near(right, (0x1A, 0x56, 0xC8), tol=26)
+    # Keyline: white just below the primary half so it shows on its own colour.
+    assert _near(img.getpixel((rx + 75, name_y + 30 + 12)), banner.WHITE, tol=26)
