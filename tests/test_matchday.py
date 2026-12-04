@@ -32,23 +32,38 @@ def _png(color=(200, 30, 60, 255)):
     return out.getvalue()
 
 
-def test_banner_is_a_1200x600_png_with_and_without_crests():
+def _near(rgb, target, tol=12):
+    return all(abs(a - b) <= tol for a, b in zip(rgb, target))
+
+
+def test_banner_is_a_1280x720_png_with_and_without_crests():
     for crests in ((_png(), _png()), (None, None), (b"not a png", None)):
         img = Image.open(io.BytesIO(banner.compose(_match(), *crests)))
-        assert img.format == "PNG" and img.size == (1200, 600)
+        assert img.format == "PNG" and img.size == (1280, 720)
 
 
-def test_banner_halves_use_navy_and_opponent_colour():
+def test_banner_halves_and_southsiders_band():
     img = Image.open(io.BytesIO(banner.compose(_match(), None, None))).convert("RGB")
-    assert img.getpixel((40, 150)) == banner.NAVY            # Whitecaps side
-    assert img.getpixel((1160, 150)) == (0x5D, 0x97, 0x41)   # Seattle green
+    # Top corners are clear of the line drawing and the crests.
+    assert _near(img.getpixel((6, 6)), banner.SS_OFFWHITE)               # Whitecaps side
+    assert _near(img.getpixel((1274, 6)), (0x5D, 0x97, 0x41))            # Seattle green
+    # Southsiders band: gold rule, then navy.
+    assert _near(img.getpixel((640, banner.BAND_Y + 2)), banner.SS_GOLD)
+    assert _near(img.getpixel((640, 715)), banner.SS_NAVY)
 
 
 def test_whitecaps_stay_on_the_left_when_away():
     away = _match(home="Real Salt Lake", away="Vancouver Whitecaps", home_color="b30838", away_color="00245d")
     img = Image.open(io.BytesIO(banner.compose(away, None, None))).convert("RGB")
-    assert img.getpixel((40, 150)) == banner.NAVY
-    assert img.getpixel((1160, 150)) == (0xB3, 0x08, 0x38)
+    assert _near(img.getpixel((6, 6)), banner.SS_OFFWHITE)
+    assert _near(img.getpixel((1274, 6)), (0xB3, 0x08, 0x38))
+
+
+def test_banner_keeps_a_navy_blue_opponent_colour():
+    # The Whitecaps side is off-white now, so a blue opponent keeps its blue.
+    sj = _match(away="San Jose Earthquakes", away_color="0d4c92", away_alt_color="000000")
+    img = Image.open(io.BytesIO(banner.compose(sj, None, None))).convert("RGB")
+    assert _near(img.getpixel((1274, 6)), (0x0D, 0x4C, 0x92))
 
 
 def test_opponent_colour_avoids_navy_and_pale_colours():
@@ -66,7 +81,7 @@ def test_render_banner_survives_crest_download_failure(monkeypatch):
 
     monkeypatch.setattr(banner, "_fetch", boom)
     png = asyncio.run(banner.render_banner(_match()))
-    assert png and Image.open(io.BytesIO(png)).size == (1200, 600)
+    assert png and Image.open(io.BytesIO(png)).size == (1280, 720)
 
 
 def test_render_banner_returns_none_instead_of_raising(monkeypatch):
