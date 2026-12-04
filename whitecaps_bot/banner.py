@@ -332,10 +332,11 @@ def compose(
     d.text((lx, name_y), "WHITECAPS", font=_vfont("WorkSans.ttf", 40, "Medium"), fill=SS_INK + (255,), anchor="mm")
     d.text((rx, name_y), opp_label, font=name_font, fill=WHITE + (255,), anchor="mm")
     _team_bar(d, lx, name_y + 30, (SS_INK, WHITE))
-    # Their primary and secondary colours, like the Whitecaps bar. White
-    # stands in when ESPN gives no distinct second colour.
-    second = alt_rgb if alt_rgb and _distance(alt_rgb, opp_rgb) > 60 else WHITE
-    _team_bar(d, rx, name_y + 30, (opp_rgb, second), keyline=WHITE)
+    # White plus their second colour. With no distinct second colour from
+    # ESPN, white plus their primary; the keyline keeps the primary visible
+    # on their own background.
+    second = alt_rgb if alt_rgb and _distance(alt_rgb, opp_rgb) > 60 else opp_rgb
+    _team_bar(d, rx, name_y + 30, (WHITE, second), keyline=WHITE)
 
     # Southsiders band.
     d.rectangle((0, BAND_Y, W, H), fill=SS_NAVY + (255,))
