@@ -304,12 +304,6 @@ def compose(
     img.alpha_composite(Image.composite(_stadium_layer((W, art_h), SS_INK, 0.30), blank, left_mask))
     img.alpha_composite(Image.composite(_stadium_layer((W, art_h), WHITE, 0.34), blank, right_mask))
 
-    # Centre-spot mark where the diagonal crosses the middle.
-    d = ImageDraw.Draw(img)
-    mx, my = (top_x + bottom_x) // 2, int(art_h * 0.42)
-    d.ellipse((mx - 18, my - 18, mx + 18, my + 18), outline=(255, 255, 255, 220), width=3)
-    d.line((mx, my - 30, mx, my + 30), fill=(255, 255, 255, 220), width=3)
-
     # Crests, then team names over colour bars.
     crest_size = 290
     cy = int(art_h * 0.40)
