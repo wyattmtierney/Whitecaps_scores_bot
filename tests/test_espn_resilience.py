@@ -55,7 +55,7 @@ def test_one_rejected_day_is_skipped(caplog):
     with caplog.at_level("WARNING"):
         match, event_id = asyncio.run(client.get_current_or_next_whitecaps_fixture())
     assert event_id == "401937447" and match is not None
-    assert len(calls) == 6, "range refused, then all five days checked one by one"
+    assert len(calls) == 5, "the other four days are still checked"
     assert any("HTTP 403" in r.getMessage() and "skipping" in r.getMessage() for r in caplog.records)
 
 
@@ -105,11 +105,12 @@ def test_requests_identify_as_a_normal_client():
     assert headers["Accept"] == "application/json"
 
 
-def test_one_range_request_when_espn_accepts_it():
-    client, calls = _client(set(), range_ok=True)
+def test_checks_each_day_without_a_range_request():
+    # ESPN answers a dates=START-END range with HTTP 400, so the bot never sends one.
+    client, calls = _client(set())
     match, event_id = asyncio.run(client.get_current_or_next_whitecaps_fixture())
     assert event_id == "401937447"
-    assert len(calls) == 1 and "-" in calls[0]
+    assert len(calls) == 5 and not any("-" in c for c in calls)
 
 
 class _Resp:
