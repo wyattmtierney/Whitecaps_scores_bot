@@ -44,26 +44,34 @@ def test_banner_is_a_1280x720_png_with_and_without_crests():
 
 def test_banner_halves_and_southsiders_band():
     img = Image.open(io.BytesIO(banner.compose(_match(), None, None))).convert("RGB")
-    # Top corners are clear of the line drawing and the crests.
-    assert _near(img.getpixel((6, 6)), banner.SS_OFFWHITE)               # Whitecaps side
-    assert _near(img.getpixel((1274, 6)), (0x5D, 0x97, 0x41))            # Seattle green
-    # Southsiders band: gold rule, then navy.
-    assert _near(img.getpixel((640, banner.BAND_Y + 2)), banner.SS_GOLD)
-    assert _near(img.getpixel((640, 715)), banner.SS_NAVY)
+    # Top corners sit clear of the crests; allow for the drawing and grain.
+    assert _near(img.getpixel((4, 4)), banner.SS_SKY, tol=24)               # Whitecaps side
+    assert _near(img.getpixel((1276, 4)), (0x5D, 0x97, 0x41), tol=24)       # Seattle green
+    # Southsiders band: navy, no gold anywhere in it.
+    band = img.crop((0, banner.BAND_Y, 1280, 720))
+    assert _near(band.getpixel((640, 150)), banner.SS_NAVY, tol=24)
+    gold = (0xB8, 0x98, 0x2A)
+    assert not any(_near(px, gold, tol=30) for px in band.getdata())
+
+
+def test_banner_uses_the_southsiders_roundel():
+    assert banner.ROUNDEL.exists()
+    mark = Image.open(banner.ROUNDEL)
+    assert mark.mode == "RGBA" and mark.getchannel("A").getextrema()[0] == 0
 
 
 def test_whitecaps_stay_on_the_left_when_away():
     away = _match(home="Real Salt Lake", away="Vancouver Whitecaps", home_color="b30838", away_color="00245d")
     img = Image.open(io.BytesIO(banner.compose(away, None, None))).convert("RGB")
-    assert _near(img.getpixel((6, 6)), banner.SS_OFFWHITE)
-    assert _near(img.getpixel((1274, 6)), (0xB3, 0x08, 0x38))
+    assert _near(img.getpixel((4, 4)), banner.SS_SKY, tol=24)
+    assert _near(img.getpixel((1276, 4)), (0xB3, 0x08, 0x38), tol=24)
 
 
 def test_banner_keeps_a_navy_blue_opponent_colour():
-    # The Whitecaps side is off-white now, so a blue opponent keeps its blue.
+    # The Whitecaps side is light blue, not navy, so a blue opponent keeps its blue.
     sj = _match(away="San Jose Earthquakes", away_color="0d4c92", away_alt_color="000000")
     img = Image.open(io.BytesIO(banner.compose(sj, None, None))).convert("RGB")
-    assert _near(img.getpixel((1274, 6)), (0x0D, 0x4C, 0x92))
+    assert _near(img.getpixel((1276, 4)), (0x0D, 0x4C, 0x92), tol=24)
 
 
 def test_opponent_colour_avoids_navy_and_pale_colours():
