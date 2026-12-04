@@ -28,7 +28,7 @@ def _forbidden():
     return aiohttp.ClientResponseError(info, (), status=403, message="Forbidden")
 
 
-def _client(fail_days):
+def _client(fail_days, range_ok=False):
     client = EspnClient()
     kickoff = datetime.now(timezone.utc) + timedelta(days=2)
     target = kickoff.strftime("%Y%m%d")
@@ -36,6 +36,11 @@ def _client(fail_days):
 
     async def fake_get(url, params, timeout=None):
         calls.append(params["dates"])
+        if "-" in params["dates"]:                       # the one-request date range
+            if not range_ok:
+                raise _forbidden()
+            start, end = params["dates"].split("-")
+            return {"events": [_event("401937447", kickoff)] if start <= target <= end else []}
         if params["dates"] in fail_days or "all" in fail_days:
             raise _forbidden()
         return {"events": [_event("401937447", kickoff)] if params["dates"] == target else []}
@@ -50,7 +55,7 @@ def test_one_rejected_day_is_skipped(caplog):
     with caplog.at_level("WARNING"):
         match, event_id = asyncio.run(client.get_current_or_next_whitecaps_fixture())
     assert event_id == "401937447" and match is not None
-    assert len(calls) == 5, "the other four days are still checked"
+    assert len(calls) == 6, "range refused, then all five days checked one by one"
     assert any("HTTP 403" in r.getMessage() and "skipping" in r.getMessage() for r in caplog.records)
 
 
@@ -66,6 +71,8 @@ def test_requests_identify_as_a_normal_client():
         captured = {}
 
         class FakeResponse:
+            status = 200
+
             async def __aenter__(self):
                 return self
 
@@ -96,3 +103,70 @@ def test_requests_identify_as_a_normal_client():
     assert headers["User-Agent"] == espn_module.REQUEST_HEADERS["User-Agent"]
     assert "aiohttp" not in headers["User-Agent"].lower()
     assert headers["Accept"] == "application/json"
+
+
+def test_one_range_request_when_espn_accepts_it():
+    client, calls = _client(set(), range_ok=True)
+    match, event_id = asyncio.run(client.get_current_or_next_whitecaps_fixture())
+    assert event_id == "401937447"
+    assert len(calls) == 1 and "-" in calls[0]
+
+
+class _Resp:
+    def __init__(self, status, body=None):
+        self.status, self._body = status, body or {}
+        self.reason = "Forbidden" if status == 403 else "OK"
+        self.request_info = aiohttp.RequestInfo(
+            url="https://x.test", method="GET", headers={}, real_url="https://x.test")
+        self.history, self.headers = (), {}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    def raise_for_status(self):
+        if self.status >= 400:
+            raise aiohttp.ClientResponseError(self.request_info, (), status=self.status)
+
+    async def json(self):
+        return self._body
+
+
+class _Session:
+    closed = False
+
+    def __init__(self, refuse_hosts):
+        self.refuse, self.hosts = refuse_hosts, []
+
+    def get(self, url, **kwargs):
+        host = url.split("/")[2]
+        self.hosts.append(host)
+        return _Resp(403 if host in self.refuse else 200, {"ok": host})
+
+
+def test_refused_host_falls_back_to_the_other_and_sticks():
+    client = EspnClient()
+    client._session = _Session({"site.api.espn.com"})
+    url = espn_module.ESPN_SCOREBOARD_URL
+    assert asyncio.run(client._get(url, {})) == {"ok": "site.web.api.espn.com"}
+    assert client._session.hosts == ["site.api.espn.com", "site.web.api.espn.com"]
+    # Next call goes straight to the host that worked.
+    client._session.hosts.clear()
+    asyncio.run(client._get(espn_module.ESPN_SUMMARY_URL, {"event": "1"}))
+    assert client._session.hosts == ["site.web.api.espn.com"]
+
+
+def test_both_hosts_refusing_raises_403():
+    client = EspnClient()
+    client._session = _Session(set(espn_module.ESPN_HOSTS))
+    with pytest.raises(aiohttp.ClientResponseError) as err:
+        asyncio.run(client._get(espn_module.ESPN_SCOREBOARD_URL, {}))
+    assert err.value.status == 403
+
+
+def test_other_hosts_keep_the_same_path():
+    url = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary"
+    assert espn_module._on_host(url, "site.web.api.espn.com") == \
+        "https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/summary"
