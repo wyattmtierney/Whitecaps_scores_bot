@@ -17,6 +17,7 @@ import aiohttp
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from whitecaps_bot.apifootball import MatchState
+from whitecaps_bot.club_colours import team_colours
 
 logger = logging.getLogger("whitecaps_bot.banner")
 
@@ -291,8 +292,12 @@ def compose(
     """
     wc_home = _whitecaps_is_home(match)
     opp_name = match.away_name if wc_home else match.home_name
-    opp_primary = match.away_color if wc_home else match.home_color
-    opp_alt = match.away_alt_color if wc_home else match.home_alt_color
+    # Official club colours where we have them; ESPN's otherwise.
+    opp_primary, opp_alt = team_colours(
+        opp_name,
+        match.away_color if wc_home else match.home_color,
+        match.away_alt_color if wc_home else match.home_alt_color,
+    )
     opp_rgb = opponent_color(opp_primary, opp_alt)
     alt_rgb = _hex(opp_alt)
 

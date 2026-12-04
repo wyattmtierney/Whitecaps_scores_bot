@@ -99,7 +99,7 @@ def test_message_has_both_teams_whitecaps_first():
     assert [f.filename for f in files] == ["lineup-whitecaps.png", "lineup-opponent.png"]
     assert "**Formation** 4-2-3-1" in embeds[0].description
     assert "**Bench**" in embeds[0].description
-    assert embeds[1].color.value == 0x5D9741
+    assert embeds[1].color.value == 0x005595            # Sounder Blue, from the club table
 
 
 def test_no_post_until_whitecaps_xi_is_complete():
@@ -238,8 +238,8 @@ def test_opponent_discs_are_in_their_own_colour():
 
 
 
-def test_san_jose_real_espn_colours_in_lineup_message():
-    """Regression: ESPN gives San Jose 003da6 / ffffff; the lineup came out grey."""
+def test_san_jose_lineup_uses_official_colours():
+    """ESPN sends 003da6 / ffffff (it came out grey); the table says black / blue."""
     from dataclasses import replace
     from whitecaps_bot.lineup import PITCH, arrange
 
@@ -249,7 +249,7 @@ def test_san_jose_real_espn_colours_in_lineup_message():
         _espn_roster("San Jose Earthquakes", "away", "4-4-2", CODES_442),
     ]}
     embeds, files = MatchTracker.build_lineup_message(EspnClient.parse_lineups(payload), match)
-    assert embeds[1].color.value == 0x003DA6
+    assert embeds[1].color.value == 0x000001            # black; 0 would show as Discord's default grey
     img = Image.open(files[1].fp).convert("RGB")
     sj_xi = EspnClient.parse_lineups(payload)[1]
     rows = arrange(sj_xi)
@@ -258,5 +258,7 @@ def test_san_jose_real_espn_colours_in_lineup_message():
     y = first_y - (first_y - last_y) / (len(rows) - 1)
     gap = min((right - left - 80) / 4, 232)
     x = (left + right) / 2 - gap * 1.5
-    px = img.getpixel((int(x) - 22, int(y) - 22))
-    assert all(abs(a - b) <= 26 for a, b in zip(px, (0x00, 0x3D, 0xA6))), px
+    disc = img.getpixel((int(x) - 22, int(y) - 22))
+    ring = img.getpixel((int(x) - 40, int(y)))
+    assert all(v <= 30 for v in disc), disc                                   # black disc, not grey
+    assert all(abs(a - b) <= 40 for a, b in zip(ring, (0x00, 0x67, 0xB1))), ring  # blue ring

@@ -18,6 +18,7 @@ from whitecaps_bot.apifootball import (
     TeamLineup,
 )
 from whitecaps_bot.banner import opponent_color, render_banner
+from whitecaps_bot.club_colours import team_colours
 
 PST = ZoneInfo("America/Vancouver")
 logger = logging.getLogger("whitecaps_bot.tracker")
@@ -428,10 +429,12 @@ class MatchTracker:
         theirs = next((lu for lu in lineups if lu is not ours and len(lu.starters) == 11), None)
 
         wc_home = _is_whitecaps(match.home_name)
-        opp_rgb = opponent_color(
+        opp_primary, opp_alt = team_colours(
+            theirs.team_name if theirs is not None else (match.away_name if wc_home else match.home_name),
             match.away_color if wc_home else match.home_color,
             match.away_alt_color if wc_home else match.home_alt_color,
         )
+        opp_rgb = opponent_color(opp_primary, opp_alt)
 
         def team_embed(lineup: TeamLineup, filename: str, title: str, color: int) -> discord.Embed:
             lines = []
@@ -448,11 +451,11 @@ class MatchTracker:
         files = [discord.File(io.BytesIO(lineup_graphic.compose(ours, match)), filename="lineup-whitecaps.png")]
         if theirs is not None:
             opp_short = _SHORT_NAMES.get(theirs.team_name, theirs.team_name)
-            color = (opp_rgb[0] << 16) | (opp_rgb[1] << 8) | opp_rgb[2]
+            # Discord reads 0x000000 as "no colour" (grey); 0x000001 shows as black.
+            color = max(1, (opp_rgb[0] << 16) | (opp_rgb[1] << 8) | opp_rgb[2])
             embeds.append(team_embed(theirs, "lineup-opponent.png", f"{opp_short} XI", color))
             files.append(discord.File(
-                io.BytesIO(lineup_graphic.compose(theirs, match, lineup_graphic.palette_for(
-                    opp_rgb, match.away_alt_color if wc_home else match.home_alt_color))),
+                io.BytesIO(lineup_graphic.compose(theirs, match, lineup_graphic.palette_for(opp_rgb, opp_alt))),
                 filename="lineup-opponent.png",
             ))
         MatchTracker._finish(embeds[-1])
