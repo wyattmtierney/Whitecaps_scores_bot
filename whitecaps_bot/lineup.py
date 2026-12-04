@@ -75,9 +75,10 @@ def palette_for(color: tuple[int, int, int], alternate: str = "") -> Palette:
     alt = _hex(alternate)
     # A second colour too dark to see on navy (black, deep navy) becomes white.
     second = alt if alt and alt != color and _luma(alt) >= 0.12 else WHITE
-    # Discs in the team's own colour. Very dark colours are lifted a little so
-    # the disc still separates from the navy pitch; the ring does the rest.
-    disc = color if _luma(color) >= 0.08 else _mix(color, WHITE, 0.2)
+    # Discs in the team's own colour, even black (San Jose, LAFC): lifting it
+    # turned them grey. The ring in their second colour separates them from
+    # the navy pitch.
+    disc = color
     number = WHITE if _luma(disc) < 0.55 else SS_INK
     return Palette(accent=accent, bar=(color, second), disc=disc, number=number, ring=second)
 

@@ -53,10 +53,11 @@ def test_banner_is_a_1280x720_png_with_and_without_crests():
 
 
 def test_banner_halves_and_southsiders_band():
-    img = Image.open(io.BytesIO(banner.compose(_match(), None, None))).convert("RGB")
+    # A non-MLS opponent (Canadian Championship), so ESPN's colour is used.
+    img = Image.open(io.BytesIO(banner.compose(_match(away="Pacific FC"), None, None))).convert("RGB")
     # Top corners sit clear of the crests; allow for the drawing and grain.
     assert _near(_side_colour(img, LEFT_PATCH), banner.SS_SKY, tol=30)              # Whitecaps side
-    assert _near(_side_colour(img, RIGHT_PATCH), (0x5D, 0x97, 0x41), tol=30)        # Seattle green
+    assert _near(_side_colour(img, RIGHT_PATCH), (0x5D, 0x97, 0x41), tol=30)        # ESPN colour
     # Southsiders band: navy, no gold anywhere in it.
     band = img.crop((0, banner.BAND_Y, 1280, 720))
     assert _near(band.getpixel((640, 150)), banner.SS_NAVY, tol=24)
@@ -79,15 +80,19 @@ def test_whitecaps_stay_on_the_left_when_away():
 
 def test_banner_keeps_a_navy_blue_opponent_colour():
     # The Whitecaps side is light blue, not navy, so a blue opponent keeps its blue.
-    sj = _match(away="San Jose Earthquakes", away_color="0d4c92", away_alt_color="000000")
-    img = Image.open(io.BytesIO(banner.compose(sj, None, None))).convert("RGB")
+    blue = _match(away="Pacific FC", away_color="0d4c92", away_alt_color="000000")
+    img = Image.open(io.BytesIO(banner.compose(blue, None, None))).convert("RGB")
     assert _near(_side_colour(img, RIGHT_PATCH), (0x0D, 0x4C, 0x92), tol=30)
 
 
-def test_opponent_colour_avoids_navy_and_pale_colours():
-    # A navy-ish opponent falls back to its alternate colour.
-    assert banner.opponent_color("002a5c", "e31b23") == (0xE3, 0x1B, 0x23)
-    # White gets darkened so white text still reads.
+def test_opponent_colour_keeps_blues_and_avoids_pale_colours():
+    # San Jose as ESPN lists them: blue primary, white alternate -> blue.
+    assert banner.opponent_color("003da6", "ffffff") == (0x00, 0x3D, 0xA6)
+    # A navy-like blue is kept (it used to be rejected and turned grey).
+    assert banner.opponent_color("002a5c", "e31b23") == (0x00, 0x2A, 0x5C)
+    # White primary: use the alternate before darkening anything.
+    assert banner.opponent_color("ffffff", "d81022") == (0xD8, 0x10, 0x22)
+    # Both light: darkened so white text still reads.
     assert banner._luma(banner.opponent_color("ffffff", "")) < 0.6
     # Nothing usable: neutral grey.
     assert banner.opponent_color("", "") == banner.FALLBACK_OPP
@@ -249,15 +254,28 @@ def test_opponent_bar_is_white_plus_their_second_colour():
     W = 1280
     name_y = int(banner.BAND_Y * 0.83)
     rx = int(W * 0.77)
-    # Seattle: green and blue.
-    sea = _match(away_color="5d9741", away_alt_color="005595")
+    # Non-MLS opponents, so ESPN's colours are used: green and blue.
+    sea = _match(away="Pacific FC", away_color="5d9741", away_alt_color="005595")
     img = Image.open(io.BytesIO(banner.compose(sea, None, None))).convert("RGB")
     left, right = _bar_colours(img, rx, name_y + 30)
     assert _near(left, banner.WHITE, tol=26) and _near(right, (0x00, 0x55, 0x95), tol=26)
     # No usable second colour: white + their primary, never a single white stripe.
-    sj = _match(away="San Jose Earthquakes", away_color="1a56c8", away_alt_color="")
+    sj = _match(away="Cavalry FC", away_color="1a56c8", away_alt_color="")
     img = Image.open(io.BytesIO(banner.compose(sj, None, None))).convert("RGB")
     left, right = _bar_colours(img, rx, name_y + 30)
     assert _near(left, banner.WHITE, tol=26) and _near(right, (0x1A, 0x56, 0xC8), tol=26)
     # Keyline: white just below the primary half so it shows on its own colour.
     assert _near(img.getpixel((rx + 75, name_y + 30 + 12)), banner.WHITE, tol=26)
+
+
+
+def test_san_jose_uses_official_colours_not_espn():
+    """ESPN sends 003da6 / ffffff; the club table says black / blue (0067B1)."""
+    name_y = int(banner.BAND_Y * 0.83)
+    rx = int(1280 * 0.77)
+    sj = _match(away="San Jose Earthquakes", away_color="003da6", away_alt_color="ffffff")
+    img = Image.open(io.BytesIO(banner.compose(sj, None, None))).convert("RGB")
+    assert _near(_side_colour(img, RIGHT_PATCH), (0, 0, 0), tol=30)
+    left, right = _bar_colours(img, rx, name_y + 30)
+    assert _near(left, banner.WHITE, tol=26)
+    assert _near(right, (0x00, 0x67, 0xB1), tol=26), right
