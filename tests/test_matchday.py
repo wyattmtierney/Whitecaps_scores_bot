@@ -219,3 +219,12 @@ def test_preview_posts_every_post_type_in_order(monkeypatch):
         assert "Substitution" in titles[5]
         assert titles[6] == "⚽ GOOOAL! Whitecaps lead 2–1"
         assert titles[7] == "\U0001f3c1 Full time. Whitecaps win 2–1"
+
+
+def test_bc_place_drawing_is_used_and_has_a_fallback(monkeypatch, tmp_path):
+    art = Image.open(banner.STADIUM_ART)
+    assert art.mode == "L" and art.size == (1280, banner.BAND_Y)
+    # Missing asset: the drawn outline stands in, and the banner still renders.
+    monkeypatch.setattr(banner, "STADIUM_ART", tmp_path / "missing.png")
+    img = Image.open(io.BytesIO(banner.compose(_match(), None, None)))
+    assert img.size == (1280, 720)

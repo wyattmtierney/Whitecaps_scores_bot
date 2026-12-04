@@ -39,6 +39,7 @@ SS_INK = (0x0A, 0x0A, 0x2A)        # darkest navy, for text on light blue
 SS_SKY = (0x9B, 0xBB, 0xE1)        # light blue
 SS_OFFWHITE = (0xEA, 0xEC, 0xF2)   # headline white
 ROUNDEL = Path(__file__).parent / "assets" / "southsiders-roundel.png"
+STADIUM_ART = Path(__file__).parent / "assets" / "bc-place-lines.png"
 LOGO_TIMEOUT = aiohttp.ClientTimeout(total=5)
 
 
@@ -165,6 +166,21 @@ def _bc_place(size: tuple[int, int], color: tuple[int, int, int, int]) -> Image.
     return layer
 
 
+def _stadium_layer(size: tuple[int, int], color: tuple[int, int, int], opacity: float) -> Image.Image:
+    """BC Place line art (Wyatt's interior drawing) tinted one colour.
+
+    Falls back to the simple drawn outline if the asset is missing."""
+    try:
+        lines = Image.open(STADIUM_ART).convert("L")
+    except OSError:
+        return _bc_place(size, color + (int(255 * opacity),))
+    if lines.size != size:
+        lines = lines.resize(size, Image.LANCZOS)
+    layer = Image.new("RGBA", size, color + (0,))
+    layer.putalpha(lines.point(lambda v: int(v * opacity)))
+    return layer
+
+
 def _grain(size: tuple[int, int], strength: int = 10) -> Image.Image:
     """Light print grain, like the halftone texture on the club posts."""
     import random
@@ -284,8 +300,9 @@ def compose(
 
     # BC Place drawing: navy on the light-blue side, white on the colour side.
     blank = Image.new("RGBA", (W, art_h), (0, 0, 0, 0))
-    img.alpha_composite(Image.composite(_bc_place((W, art_h), SS_INK + (52,)), blank, right_mask.point(lambda v: 255 - v)))
-    img.alpha_composite(Image.composite(_bc_place((W, art_h), WHITE + (62,)), blank, right_mask))
+    left_mask = right_mask.point(lambda v: 255 - v)
+    img.alpha_composite(Image.composite(_stadium_layer((W, art_h), SS_INK, 0.30), blank, left_mask))
+    img.alpha_composite(Image.composite(_stadium_layer((W, art_h), WHITE, 0.34), blank, right_mask))
 
     # Centre-spot mark where the diagonal crosses the middle.
     d = ImageDraw.Draw(img)
