@@ -24,6 +24,8 @@ from whitecaps_bot.apifootball import (
 
 
 logger = logging.getLogger("whitecaps_bot.espn")
+# The same ESPN API is served from both hosts; see EspnClient._get.
+ESPN_HOSTS = ["site.api.espn.com", "site.web.api.espn.com"]
 ESPN_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
 ESPN_SUMMARY_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary"
 ESPN_STANDINGS_URL = "https://site.api.espn.com/apis/v2/sports/soccer/usa.1/standings"
@@ -137,6 +139,13 @@ REQUEST_HEADERS = {
 }
 
 
+def _on_host(url: str, host: str) -> str:
+    """The same ESPN URL on another host."""
+    scheme, rest = url.split("://", 1)
+    parts = rest.split("/", 1)
+    return f"{scheme}://{host}/{parts[1] if len(parts) > 1 else ''}"
+
+
 def _brief(exc: BaseException) -> str:
     status = getattr(exc, "status", None)
     return f"HTTP {status}" if status else type(exc).__name__
@@ -154,8 +163,16 @@ class EspnClient:
         self.team_name = team_name.lower()
         self._timeout = aiohttp.ClientTimeout(total=timeout_seconds)
         self._session: aiohttp.ClientSession | None = None
+        self._host_index = 0
 
     async def _get(self, url: str, params: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
+        """GET JSON from ESPN, trying the other public host if one refuses.
+
+        ESPN has been answering some requests from Railway with 403 since
+        Dec 2026. The same API is served from two hosts; when one refuses
+        (403/429) the request is retried on the other, and whichever
+        answered is tried first next time.
+        """
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(timeout=self._timeout, headers=REQUEST_HEADERS)
         # A per-request timeout lets live-match polling fail fast instead of
@@ -163,9 +180,28 @@ class EspnClient:
         kwargs: dict[str, Any] = {"params": params}
         if timeout is not None:
             kwargs["timeout"] = aiohttp.ClientTimeout(total=timeout)
-        async with self._session.get(url, **kwargs) as response:
-            response.raise_for_status()
-            return await response.json()
+
+        order = ESPN_HOSTS[self._host_index:] + ESPN_HOSTS[:self._host_index]
+        last_error: aiohttp.ClientResponseError | None = None
+        for host in order:
+            target = _on_host(url, host)
+            async with self._session.get(target, **kwargs) as response:
+                if response.status in (403, 429):
+                    last_error = aiohttp.ClientResponseError(
+                        response.request_info, response.history,
+                        status=response.status, message=response.reason or "", headers=response.headers,
+                    )
+                    logger.warning("ESPN %s refused (HTTP %s); trying the other host", host, response.status)
+                    continue
+                response.raise_for_status()
+                data = await response.json()
+            new_index = ESPN_HOSTS.index(host)
+            if new_index != self._host_index:
+                logger.info("ESPN: now using %s", host)
+                self._host_index = new_index
+            return data
+        assert last_error is not None
+        raise last_error
 
     def _is_target_team(self, home: dict[str, Any], away: dict[str, Any], home_name: str, away_name: str) -> bool:
         home_id = str((home.get("team") or {}).get("id") or "")
@@ -302,6 +338,23 @@ class EspnClient:
         # ESPN sometimes rejects one day's query (403 since Dec 2026, usually
         # yesterday's date). Skip that day rather than throw away the other
         # four; only give up if every day fails.
+        # One request for the whole window first: fewer calls look less like
+        # scraping. If that fails, fall back to asking day by day.
+        first, last = now + timedelta(days=-1), now + timedelta(days=3)
+        try:
+            payload = await self._get(
+                ESPN_SCOREBOARD_URL,
+                {"dates": f"{first.strftime('%Y%m%d')}-{last.strftime('%Y%m%d')}", "team": self.team_id},
+                timeout=timeout,
+            )
+            for event in payload.get("events", []):
+                match = self._extract_match(event)
+                if match is not None:
+                    candidates.append(EspnFixtureRef(event_id=str(event.get("id")), match=match))
+            return self._choose(candidates)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            logger.warning("ESPN scoreboard range request failed (%s); checking day by day", _brief(exc))
+
         failures: list[BaseException] = []
         for offset in (-1, 0, 1, 2, 3):
             day = now + timedelta(days=offset)
@@ -320,6 +373,11 @@ class EspnClient:
 
         if len(failures) == 5:
             raise failures[-1]
+        return self._choose(candidates)
+
+    @staticmethod
+    def _choose(candidates: list[EspnFixtureRef]) -> tuple[MatchState | None, str | None]:
+        """Live match first, then the next one, then the most recent."""
         if not candidates:
             return None, None
 
