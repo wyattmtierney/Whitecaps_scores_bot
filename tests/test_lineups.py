@@ -214,3 +214,24 @@ def test_southsiders_style_and_team_accents():
     assert rsl.bar == ((0xB3, 0x08, 0x38), (0xF1, 0xC4, 0x00))
     dark = palette_for((0x10, 0x10, 0x20))
     assert banner._luma(dark.accent) >= 0.32                 # lifted so it reads on navy
+
+
+def test_opponent_discs_are_in_their_own_colour():
+    from whitecaps_bot import banner
+    from whitecaps_bot.lineup import WHITECAPS, palette_for
+
+    sj = palette_for((0x1A, 0x56, 0xC8), "000000")
+    assert sj.disc == (0x1A, 0x56, 0xC8) and sj.number == banner.WHITE and sj.ring == banner.WHITE
+    assert WHITECAPS.disc == banner.SS_OFFWHITE and WHITECAPS.ring == banner.SS_SKY
+    # On the rendered graphic, an opponent outfield disc centre is their colour.
+    sea_xi = EspnClient.parse_lineups(_payload())[1]
+    img = Image.open(io.BytesIO(compose(sea_xi, _match(), palette_for((0x5D, 0x97, 0x41))))).convert("RGB")
+    from whitecaps_bot.lineup import PITCH, arrange
+    rows = arrange(sea_xi)
+    left, top, right, bottom = PITCH
+    first_y, last_y = bottom - 118, top + 92
+    y = first_y - 1 * (first_y - last_y) / (len(rows) - 1)        # back four
+    gap = min((right - left - 80) / 4, 232)
+    x = (left + right) / 2 - gap * 1.5
+    px = img.getpixel((int(x) - 22, int(y) - 22))               # inside the disc, off the number
+    assert all(abs(a - b) <= 26 for a, b in zip(px, (0x5D, 0x97, 0x41))), px

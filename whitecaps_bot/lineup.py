@@ -48,12 +48,17 @@ _SHORT = {
 
 @dataclass(frozen=True)
 class Palette:
-    """A team's accents on the shared Southsiders navy."""
-    accent: tuple[int, int, int]                 # marker rings, keeper disc, kicker
+    """A team's colours on the shared Southsiders navy."""
+    accent: tuple[int, int, int]                 # team name, readable on navy
     bar: tuple[tuple[int, int, int], ...]        # the two-tone team-colour bar
+    disc: tuple[int, int, int]                   # outfield marker fill
+    number: tuple[int, int, int]                 # shirt number on that fill
+    ring: tuple[int, int, int]                   # marker outline
 
 
-WHITECAPS = Palette(accent=SS_SKY, bar=(SS_SKY, WHITE))
+# Whitecaps: off-white discs, light-blue rings. Opponents get discs in their
+# own colour (palette_for), so the two lineups can't be mistaken.
+WHITECAPS = Palette(accent=SS_SKY, bar=(SS_SKY, WHITE), disc=SS_OFFWHITE, number=SS_INK, ring=SS_SKY)
 
 
 def _mix(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
@@ -70,7 +75,11 @@ def palette_for(color: tuple[int, int, int], alternate: str = "") -> Palette:
     alt = _hex(alternate)
     # A second colour too dark to see on navy (black, deep navy) becomes white.
     second = alt if alt and alt != color and _luma(alt) >= 0.12 else WHITE
-    return Palette(accent=accent, bar=(color, second))
+    # Discs in the team's own colour. Very dark colours are lifted a little so
+    # the disc still separates from the navy pitch; the ring does the rest.
+    disc = color if _luma(color) >= 0.08 else _mix(color, WHITE, 0.2)
+    number = WHITE if _luma(disc) < 0.55 else SS_INK
+    return Palette(accent=accent, bar=(color, second), disc=disc, number=number, ring=second)
 
 
 # ── Arranging players ───────────────────────────────────────────────────────
@@ -185,15 +194,20 @@ def _pitch(img: Image.Image) -> None:
     img.alpha_composite(layer)
 
 
+def _readable_on(color: tuple[int, int, int]) -> tuple[int, int, int]:
+    return WHITE if _luma(color) < 0.55 else SS_INK
+
+
 def _marker(img: Image.Image, x: float, y: float, number: str, name: str, keeper: bool, pal: Palette) -> None:
     r = 42
     shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
     ImageDraw.Draw(shadow).ellipse((x - r + 2, y - r + 7, x + r + 2, y + r + 7), fill=(0, 0, 0, 130))
     img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(6)))
     d = ImageDraw.Draw(img)
-    fill = pal.accent if keeper else SS_OFFWHITE
-    d.ellipse((x - r, y - r, x + r, y + r), fill=fill + (255,), outline=pal.accent + (255,), width=5)
-    d.text((x, y + 1), number or "\u2013", font=_font("IBMPlexMono-Medium.ttf", 36), fill=SS_INK + (255,), anchor="mm")
+    # Keepers swap disc and ring colours so they stand out from their team.
+    fill, ring, ink = (pal.ring, pal.disc, _readable_on(pal.ring)) if keeper else (pal.disc, pal.ring, pal.number)
+    d.ellipse((x - r, y - r, x + r, y + r), fill=fill + (255,), outline=ring + (255,), width=5)
+    d.text((x, y + 1), number or "\u2013", font=_font("IBMPlexMono-Medium.ttf", 36), fill=ink + (255,), anchor="mm")
 
     font = _vfont("WorkSans.ttf", 22, "SemiBold")
     label = name.upper()
