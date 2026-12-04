@@ -338,23 +338,6 @@ class EspnClient:
         # ESPN sometimes rejects one day's query (403 since Dec 2026, usually
         # yesterday's date). Skip that day rather than throw away the other
         # four; only give up if every day fails.
-        # One request for the whole window first: fewer calls look less like
-        # scraping. If that fails, fall back to asking day by day.
-        first, last = now + timedelta(days=-1), now + timedelta(days=3)
-        try:
-            payload = await self._get(
-                ESPN_SCOREBOARD_URL,
-                {"dates": f"{first.strftime('%Y%m%d')}-{last.strftime('%Y%m%d')}", "team": self.team_id},
-                timeout=timeout,
-            )
-            for event in payload.get("events", []):
-                match = self._extract_match(event)
-                if match is not None:
-                    candidates.append(EspnFixtureRef(event_id=str(event.get("id")), match=match))
-            return self._choose(candidates)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            logger.warning("ESPN scoreboard range request failed (%s); checking day by day", _brief(exc))
-
         failures: list[BaseException] = []
         for offset in (-1, 0, 1, 2, 3):
             day = now + timedelta(days=offset)
