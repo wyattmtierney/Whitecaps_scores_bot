@@ -1,0 +1,94 @@
+#cloud-config
+# Paste this whole file into "Initialization script" (cloud-init) when creating
+# an Ubuntu 24.04 VM on Oracle Cloud Always Free. It installs the bot, but does
+# NOT start it: secrets go in /etc/whitecaps-bot.env first (see README.md).
+
+package_update: true
+packages:
+  - git
+  - python3-venv
+  - python3-pip
+
+users:
+  - default
+  - name: whitecaps
+    system: true
+    shell: /usr/sbin/nologin
+    home: /opt/whitecaps
+
+write_files:
+  - path: /etc/systemd/system/whitecaps-bot.service
+    content: |
+      [Unit]
+      Description=Whitecaps scores Discord bot
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      User=whitecaps
+      WorkingDirectory=/opt/whitecaps/app
+      EnvironmentFile=/etc/whitecaps-bot.env
+      ExecStart=/opt/whitecaps/venv/bin/python -m whitecaps_bot.main
+      Restart=always
+      RestartSec=10
+
+      [Install]
+      WantedBy=multi-user.target
+
+  # Mirrors Railway's auto-deploy: every 5 minutes, pull main and restart the
+  # bot only if something new was merged.
+  - path: /usr/local/bin/whitecaps-update
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      # Runs as root: git and pip run as the bot user, root only restarts.
+      set -e
+      as_bot() { runuser -u whitecaps -- "$@"; }
+      cd /opt/whitecaps/app
+      before=$(as_bot git rev-parse HEAD)
+      as_bot git fetch -q origin main
+      after=$(as_bot git rev-parse origin/main)
+      [ "$before" = "$after" ] && exit 0
+      as_bot git reset -q --hard "$after"
+      as_bot /opt/whitecaps/venv/bin/pip install -q --no-cache-dir -r requirements.txt
+      if systemctl is-enabled -q whitecaps-bot; then
+        systemctl restart whitecaps-bot
+      fi
+      echo "whitecaps-update: deployed $after"
+
+  - path: /etc/systemd/system/whitecaps-update.service
+    content: |
+      [Unit]
+      Description=Pull and deploy new Whitecaps bot commits
+      [Service]
+      Type=oneshot
+      User=root
+      ExecStart=/usr/local/bin/whitecaps-update
+
+  - path: /etc/systemd/system/whitecaps-update.timer
+    content: |
+      [Unit]
+      Description=Check for Whitecaps bot updates every 5 minutes
+      [Timer]
+      OnBootSec=2min
+      OnUnitActiveSec=5min
+      [Install]
+      WantedBy=timers.target
+
+  - path: /etc/whitecaps-bot.env
+    permissions: "0600"
+    content: |
+      # Fill these in, then: sudo systemctl enable --now whitecaps-bot
+      DISCORD_TOKEN=
+      CHANNEL_ID=
+      FORUM_CHANNEL_ID=
+      API_FOOTBALL_KEY=
+
+runcmd:
+  - mkdir -p /opt/whitecaps
+  - git clone https://github.com/wyattmtierney/Whitecaps_scores_bot.git /opt/whitecaps/app
+  - python3 -m venv /opt/whitecaps/venv
+  - /opt/whitecaps/venv/bin/pip install -q --no-cache-dir -r /opt/whitecaps/app/requirements.txt
+  - chown -R whitecaps:whitecaps /opt/whitecaps
+  - systemctl daemon-reload
+  - systemctl enable --now whitecaps-update.timer
