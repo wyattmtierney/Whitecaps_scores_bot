@@ -225,6 +225,10 @@ class WhitecapsBot(commands.Bot):
         if self.settings.channel_id or self.settings.forum_channel_id:
             self.update_task = asyncio.create_task(self._live_update_loop())
 
+        # One-off API-Football diagnostic (plan, quota, team ID, fixture access),
+        # in the background so it never delays startup.
+        self._apifootball_check_task = asyncio.create_task(self._log_api_football_check())
+
     async def _post_match_facts(self, destination, match: MatchState) -> bool:
         """Head-to-head, odds and availability, if ESPN has any. Never raises."""
         try:
@@ -242,6 +246,14 @@ class WhitecapsBot(commands.Bot):
             logger.warning("Match facts post failed: %s", exc)
             return False
         return True
+
+    async def _log_api_football_check(self) -> None:
+        client = getattr(self.api, "api_football", None)
+        if client is None:
+            logger.info("API-Football check: no API_FOOTBALL_KEY set; skipping")
+            return
+        for line in await client.check(self.settings.whitecaps_team_id):
+            logger.info("API-Football check: %s", line)
 
     async def _maybe_post_lineups(self, destination, match: MatchState) -> None:
         """Post both Starting XIs once ESPN lists the Whitecaps' full XI."""
