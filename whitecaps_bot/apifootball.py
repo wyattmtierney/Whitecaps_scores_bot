@@ -196,6 +196,80 @@ class ApiFootballClient:
             return await response.json()
 
     @staticmethod
+    def errors(payload: dict[str, Any]) -> str:
+        """API-Football reports problems (bad key, plan limits, quota) in an
+        ``errors`` field on an HTTP 200 response. Empty string if none."""
+        errs = payload.get("errors") or {}
+        if isinstance(errs, dict):
+            return "; ".join(f"{k}: {v}" for k, v in errs.items())
+        if isinstance(errs, list):
+            return "; ".join(str(e) for e in errs)
+        return str(errs)
+
+    async def check(self, team_id: int) -> list[str]:
+        """Startup diagnostic: plan, quota, team ID and fixture access.
+
+        Uses at most 4 requests, and /status doesn't count against the
+        daily quota. Returns log lines; never raises.
+        """
+        lines: list[str] = []
+        try:
+            status = await self._get("/status", {})
+            err = self.errors(status)
+            resp = status.get("response") or {}
+            if isinstance(resp, list):  # API-Football returns [] when the key is rejected
+                resp = {}
+            sub = resp.get("subscription") or {}
+            req = resp.get("requests") or {}
+            if err:
+                lines.append(f"status error: {err}")
+            lines.append(
+                f"plan {sub.get('plan', '?')} (active={sub.get('active', '?')}, ends {sub.get('end', '?')}); "
+                f"requests today {req.get('current', '?')}/{req.get('limit_day', '?')}"
+            )
+
+            team = await self._get("/teams", {"id": team_id})
+            err = self.errors(team)
+            items = team.get("response") or []
+            name = ((items[0] if items else {}).get("team") or {}).get("name", "")
+            resolved = team_id
+            if err:
+                lines.append(f"team {team_id} error: {err}")
+            if "whitecaps" in name.lower() or "vancouver" in name.lower():
+                lines.append(f"team id {team_id} is {name!r}: OK")
+            else:
+                lines.append(f"team id {team_id} is {name or 'not found'!r}: NOT the Whitecaps; searching")
+                found = await self._get("/teams", {"search": "Vancouver"})
+                err = self.errors(found)
+                if err:
+                    lines.append(f"team search error: {err}")
+                matches = [
+                    (t.get("team") or {}) for t in (found.get("response") or [])
+                ]
+                listed = ", ".join(f"{t.get('id')}={t.get('name')} ({t.get('country')})" for t in matches) or "none"
+                lines.append(f"teams matching 'Vancouver': {listed}")
+                caps = next((t for t in matches if "whitecaps" in str(t.get("name", "")).lower()), None)
+                if caps:
+                    resolved = int(caps["id"])
+                    lines.append(f"set WHITECAPS_TEAM_ID={resolved} on Railway")
+
+            fixtures = await self._get("/fixtures", {"team": resolved, "next": 5})
+            err = self.errors(fixtures)
+            if err:
+                lines.append(f"next fixtures error: {err}")
+            upcoming = fixtures.get("response") or []
+            lines.append(f"next fixtures returned: {len(upcoming)}")
+            for item in upcoming:
+                fx, lg, tm = item.get("fixture") or {}, item.get("league") or {}, item.get("teams") or {}
+                lines.append(
+                    f"  {fx.get('date', '?')[:16]}  {(tm.get('home') or {}).get('name')} vs "
+                    f"{(tm.get('away') or {}).get('name')}  [{lg.get('name')} {lg.get('season')}]"
+                )
+        except Exception as exc:  # noqa: BLE001 - a diagnostic must never break startup
+            lines.append(f"check failed: {type(exc).__name__}: {exc}")
+        return lines
+
+    @staticmethod
     def _to_match_state(item: dict[str, Any]) -> MatchState:
         fixture = item.get("fixture", {})
         teams = item.get("teams", {})
