@@ -98,10 +98,10 @@ def test_live_match_uses_one_request_per_poll():
         espn = RecordingEspn(summary=_summary(), scoreboard_match=_scoreboard_match())
         provider = _provider(espn)
 
-        await provider.get_current_or_next_whitecaps_fixture(1613)  # first tick: scoreboard, finds live match
+        await provider.get_current_or_next_whitecaps_fixture(1603)  # first tick: scoreboard, finds live match
         espn.calls.clear()
 
-        match = await provider.get_current_or_next_whitecaps_fixture(1613)
+        match = await provider.get_current_or_next_whitecaps_fixture(1603)
         events = await provider.get_key_events(match.fixture_id)
         return match, events, espn.calls
 
@@ -118,9 +118,9 @@ def test_live_summary_failure_falls_back_to_scoreboard_with_short_timeout():
     async def scenario():
         espn = RecordingEspn(summary_error=asyncio.TimeoutError(), scoreboard_match=_scoreboard_match())
         provider = _provider(espn)
-        await provider.get_current_or_next_whitecaps_fixture(1613)
+        await provider.get_current_or_next_whitecaps_fixture(1603)
         espn.calls.clear()
-        match = await provider.get_current_or_next_whitecaps_fixture(1613)
+        match = await provider.get_current_or_next_whitecaps_fixture(1603)
         return match, espn.calls
 
     match, calls = asyncio.run(scenario())
@@ -132,9 +132,9 @@ def test_bad_summary_payload_falls_back_to_scoreboard():
     async def scenario():
         espn = RecordingEspn(summary={"header": {}}, scoreboard_match=_scoreboard_match())
         provider = _provider(espn)
-        await provider.get_current_or_next_whitecaps_fixture(1613)
+        await provider.get_current_or_next_whitecaps_fixture(1603)
         espn.calls.clear()
-        await provider.get_current_or_next_whitecaps_fixture(1613)
+        await provider.get_current_or_next_whitecaps_fixture(1603)
         return espn.calls
 
     calls = asyncio.run(scenario())
@@ -145,9 +145,9 @@ def test_not_live_mode_far_from_kickoff_or_long_overdue():
     async def scenario(starts_at):
         espn = RecordingEspn(summary=_summary(state="pre"), scoreboard_match=_scoreboard_match("PRE", starts_at))
         provider = _provider(espn)
-        await provider.get_current_or_next_whitecaps_fixture(1613)
+        await provider.get_current_or_next_whitecaps_fixture(1603)
         espn.calls.clear()
-        await provider.get_current_or_next_whitecaps_fixture(1613)
+        await provider.get_current_or_next_whitecaps_fixture(1603)
         return [url for url, _ in espn.calls]
 
     assert asyncio.run(scenario(NOW + timedelta(hours=2))) == [ESPN_SCOREBOARD_URL]

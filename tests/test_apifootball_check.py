@@ -27,21 +27,21 @@ def _client(routes):
     return client, calls
 
 
-def _run(client, team_id=1613):
+def _run(client, team_id=1603):
     return asyncio.run(client.check(team_id))
 
 
 def test_correct_team_id_and_fixtures():
     client, calls = _client({
         "/status": STATUS_OK,
-        "/teams": {"errors": [], "response": [{"team": {"id": 1613, "name": "Vancouver Whitecaps"}}]},
+        "/teams": {"errors": [], "response": [{"team": {"id": 1603, "name": "Vancouver Whitecaps"}}]},
         "/fixtures": {"errors": [], "response": [
             _fixture("2026-12-07T00:30:00+00:00", "Vancouver Whitecaps", "San Jose Earthquakes", "MLS", 2026),
         ]},
     })
     lines = _run(client)
     assert "plan Free (active=True, ends 2027-12-04T00:00:00+00:00); requests today 3/100" in lines
-    assert "team id 1613 is 'Vancouver Whitecaps': OK" in lines
+    assert "team id 1603 is 'Vancouver Whitecaps': OK" in lines
     assert "next fixtures returned: 1" in lines
     assert any("San Jose Earthquakes  [MLS 2026]" in line for line in lines)
     assert [c[0] for c in calls] == ["/status", "/teams", "/fixtures"]     # no search when the ID is right
@@ -50,7 +50,7 @@ def test_correct_team_id_and_fixtures():
 def test_wrong_team_id_searches_and_uses_the_right_one():
     def teams(params):
         if "id" in params:
-            return {"errors": [], "response": [{"team": {"id": 1613, "name": "Some Other Club"}}]}
+            return {"errors": [], "response": [{"team": {"id": 1603, "name": "Some Other Club"}}]}
         return {"errors": [], "response": [
             {"team": {"id": 1603, "name": "Vancouver Whitecaps", "country": "Canada"}},
             {"team": {"id": 9999, "name": "Vancouver FC", "country": "Canada"}},
@@ -67,7 +67,7 @@ def test_wrong_team_id_searches_and_uses_the_right_one():
 def test_plan_restriction_is_reported():
     client, _ = _client({
         "/status": STATUS_OK,
-        "/teams": {"errors": [], "response": [{"team": {"id": 1613, "name": "Vancouver Whitecaps"}}]},
+        "/teams": {"errors": [], "response": [{"team": {"id": 1603, "name": "Vancouver Whitecaps"}}]},
         "/fixtures": {"errors": {"plan": "Free plans do not have access to the Next parameter."}, "response": []},
     })
     lines = _run(client)

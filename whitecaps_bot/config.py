@@ -45,7 +45,7 @@ class Settings:
             api_football_key=api_football_key,
             espn_team_id=os.getenv("ESPN_TEAM_ID", "9727"),
             espn_team_name=os.getenv("ESPN_TEAM_NAME", "Vancouver Whitecaps"),
-            whitecaps_team_id=int(os.getenv("WHITECAPS_TEAM_ID", "1613")),
+            whitecaps_team_id=int(os.getenv("WHITECAPS_TEAM_ID", "1603")),
             poll_interval_seconds=int(os.getenv("POLL_INTERVAL_SECONDS", "30")),
             live_poll_interval_seconds=int(os.getenv("LIVE_POLL_INTERVAL_SECONDS", "10")),
         )
