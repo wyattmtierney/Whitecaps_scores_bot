@@ -58,7 +58,7 @@ Fill in your `.env`:
 | `ESPN_TEAM_ID` | No | `9727` | ESPN team ID for Vancouver Whitecaps |
 | `ESPN_TEAM_NAME` | No | `Vancouver Whitecaps` | ESPN team name for matching |
 | `API_FOOTBALL_KEY` | No | — | API-Football key (fallback provider) |
-| `WHITECAPS_TEAM_ID` | No | `1613` | API-Football team ID |
+| `WHITECAPS_TEAM_ID` | No | `1603` | API-Football team ID |
 | `POLL_INTERVAL_SECONDS` | No | `30` | How often to poll for live updates (seconds) |
 
 ### 3. Run
