@@ -4,7 +4,9 @@ import io
 import logging
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+from urllib.parse import urlparse
 
+import aiohttp
 import discord
 
 from whitecaps_bot import posters
@@ -18,7 +20,7 @@ from whitecaps_bot.apifootball import (
     TeamLineup,
 )
 from whitecaps_bot.posters import render_banner
-from whitecaps_bot.banner import opponent_color
+from whitecaps_bot.banner import LOGO_TIMEOUT, _fetch, opponent_color
 from whitecaps_bot.club_colours import team_colours
 
 PST = ZoneInfo("America/Vancouver")
@@ -100,6 +102,8 @@ YELLOW_CARD_COLOR = 0xFFCC00
 RED_CARD_COLOR = 0xFF0000
 FOOTER = "Data: ESPN"
 BANNER_FILENAME = "matchday.png"
+BANNER_DESCRIPTION = "Matchday poster with a line drawing of BC Place."
+FORUM_CREST_FILENAME = "opponent-crest.png"
 POLL_CLOSE_BEFORE_KICKOFF = timedelta(hours=1)
 LINEUP_TITLE = "\U0001f4cb Starting XI"
 LINEUP_WINDOW = timedelta(minutes=90)   # start looking for lineups this long before kickoff
@@ -152,9 +156,34 @@ def _abbrev(name: str) -> str:
     return name[:3].upper()
 
 
+def _opponent_crest(match: MatchState) -> tuple[str, str]:
+    if _is_whitecaps(match.home_name):
+        return match.away_name, match.away_logo
+    return match.home_name, match.home_logo
+
+
+async def _forum_crest_file(name: str, url: str) -> discord.File | None:
+    """Offer the opponent crest as the forum opener's only image attachment."""
+    source = urlparse(url)
+    if source.scheme != "https" or source.hostname not in {
+        "a.espncdn.com", "a1.espncdn.com", "a2.espncdn.com", "media.api-sports.io",
+    }:
+        return None
+    async with aiohttp.ClientSession(timeout=LOGO_TIMEOUT) as http:
+        art = await _fetch(http, url)
+    if not art or len(art) > 1_000_000 or not art.startswith(b"\x89PNG\r\n\x1a\n"):
+        return None
+    return discord.File(io.BytesIO(art), filename=FORUM_CREST_FILENAME, description=f"{name} crest")
+
+
+def _set_forum_crest(embed: discord.Embed, url: str, file: discord.File | None) -> None:
+    embed.set_thumbnail(url=None)
+    embed.set_image(url=f"attachment://{FORUM_CREST_FILENAME}" if file else (url or None))
+
+
 def _banner_file(png: bytes) -> discord.File:
     return discord.File(io.BytesIO(png), filename=BANNER_FILENAME,
-                        description="Matchday poster with a line drawing of BC Place.")
+                        description=BANNER_DESCRIPTION)
 
 
 def _is_whitecaps(name: str) -> bool:
@@ -183,6 +212,7 @@ class MatchTracker:
         self.current_fixture_id: int | None = None
         self.current_starts_at: datetime | None = None
         self.match_thread_id: int | None = None
+        self.refreshing_existing_opener = False
         # Score shown in the last goal post. ESPN's event feed can list a goal
         # before its scoreboard counts it, so goal posts build on this rather
         # than trusting whatever the scoreboard says at that moment.
@@ -748,6 +778,7 @@ class MatchTracker:
         self.lineup_posted = False
         self.fulltime_posted = False
         self.match_thread_id = None
+        self.refreshing_existing_opener = False
         self.displayed_score = (0, 0)
         self.held_goal_since.clear()
 
@@ -823,6 +854,79 @@ class MatchTracker:
             logger.warning("Failed to search for existing threads: %s", e)
         return None
 
+    @staticmethod
+    def _banner_refresh_target(match: MatchState, now: datetime | None = None) -> bool:
+        """One-time rollout for the match whose forum post predates the artwork."""
+        local_start = match.starts_at.astimezone(PST) if match.starts_at else None
+        return (
+            match.state == "pre"
+            and local_start is not None and local_start.date().isoformat() == "2026-12-06"
+            and (now or datetime.now(timezone.utc)) < match.starts_at
+            and _is_whitecaps(match.home_name)
+            and match.away_name.strip().casefold() in {"san jose earthquakes", "san jose"}
+        )
+
+    async def _send_forum_banner(self, thread: discord.Thread, banner: bytes) -> None:
+        artwork = _banner_file(banner)
+        try:
+            await thread.send(file=artwork)
+        finally:
+            artwork.close()
+
+    async def _refresh_existing_banner(
+        self, thread: discord.Thread, bot: discord.Client, match: MatchState,
+    ) -> None:
+        """Make the crest the opener's only image and post the new banner inside."""
+        if bot.user is None or thread.archived:
+            return
+        try:
+            # Discord forum thread IDs equal their starter message IDs.
+            opener = await thread.fetch_message(thread.id)
+            if opener.author.id != bot.user.id or not opener.embeds:
+                return
+            if opener.embeds[0].title != self.build_prematch_embed(match).title:
+                return
+            name, url = _opponent_crest(match)
+            url = url or opener.embeds[0].thumbnail.url
+            if not url:
+                return
+            unrelated = [a for a in opener.attachments if a.filename != BANNER_FILENAME]
+            if unrelated:
+                # An upgraded opener has the crest already. Also never replace
+                # or reorder an unrelated attachment on an existing post.
+                return
+            image = opener.embeds[0].image.url
+            if image == url:
+                return
+            if image and not opener.attachments:
+                return
+            crest = await _forum_crest_file(name, url)
+            try:
+                # Publish the replacement before removing the old banner. If the
+                # opener edit failed on a prior restart, reuse the replacement.
+                async for reply in thread.history(limit=50):
+                    if reply.id != opener.id and reply.author.id == bot.user.id and any(
+                        a.filename == BANNER_FILENAME and a.description == BANNER_DESCRIPTION
+                        for a in reply.attachments
+                    ):
+                        break
+                else:
+                    banner = await render_banner(match)
+                    if banner is None or not self._banner_refresh_target(match):
+                        return
+                    await self._send_forum_banner(thread, banner)
+                if not self._banner_refresh_target(match):
+                    return
+                embeds = [entry.copy() for entry in opener.embeds]
+                _set_forum_crest(embeds[0], url, crest)
+                updated = await opener.edit(embeds=embeds, attachments=[crest] if crest else [])
+                logger.info("Updated existing matchday opener crest in %s", updated.jump_url)
+            finally:
+                if crest:
+                    crest.close()
+        except discord.HTTPException as exc:
+            logger.warning("Could not refresh matchday opener in thread %s: %s", thread.id, exc)
+
     async def ensure_match_thread(
         self,
         bot: discord.Client,
@@ -852,21 +956,35 @@ class MatchTracker:
                 if existing:
                     self.match_thread_id = existing.id
                     self._threads_created_for.add(match.fixture_id)
+                    self.refreshing_existing_opener = self._banner_refresh_target(match)
+                    if self.refreshing_existing_opener:
+                        await self._refresh_existing_banner(existing, bot, match)
                     return existing
 
-                banner = await render_banner(match)
-                embed = self.build_prematch_embed(match, banner=banner is not None)
-                extra = {"file": _banner_file(banner)} if banner else {}
-                created = await forum_channel.create_thread(
-                    name=title,
-                    embed=embed,
-                    auto_archive_duration=10080,  # 7 days — prevents archiving before/during match
-                    **extra,
-                )
+                name, url = _opponent_crest(match)
+                crest = await _forum_crest_file(name, url) if url else None
+                embed = self.build_prematch_embed(match)
+                _set_forum_crest(embed, url, crest)
+                try:
+                    created = await forum_channel.create_thread(
+                        name=title,
+                        embed=embed,
+                        auto_archive_duration=10080,  # 7 days — prevents archiving before/during match
+                        **({"file": crest} if crest else {}),
+                    )
+                finally:
+                    if crest:
+                        crest.close()
                 thread = getattr(created, "thread", None) or created
                 self.match_thread_id = thread.id
                 self._threads_created_for.add(match.fixture_id)
                 logger.info("Created forum thread '%s' (id=%s)", title, thread.id)
+                banner = await render_banner(match)
+                if banner:
+                    try:
+                        await self._send_forum_banner(thread, banner)
+                    except discord.HTTPException as exc:
+                        logger.warning("Could not post matchday banner in %s: %s", thread.id, exc)
                 await self._send_prediction_poll(thread, match)
                 return thread
 
