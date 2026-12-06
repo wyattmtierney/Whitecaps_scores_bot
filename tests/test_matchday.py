@@ -124,7 +124,7 @@ def test_opener_uses_banner_and_round_name():
     assert embed.image.url == f"attachment://{BANNER_FILENAME}"
     # Forum list previews use the thumbnail; keep the opponent crest there.
     assert embed.thumbnail.url == "https://example.test/sea.png"
-    assert not embed.author.name  # the banner shows the round name
+    assert embed.author.name == "Western Conference Semifinal"  # available without the image
     assert embed.description.startswith("Home at BC Place. Scarves up.")
 
 

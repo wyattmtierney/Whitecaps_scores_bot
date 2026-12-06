@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import time
 import logging
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 import discord
@@ -26,8 +25,9 @@ from whitecaps_bot.apifootball import (
 from whitecaps_bot.config import Settings
 from whitecaps_bot.logging_setup import configure_logging
 from whitecaps_bot.provider import ScoreProvider
-from whitecaps_bot.banner import render_banner
-from whitecaps_bot.tracker import BANNER_FILENAME, LINEUP_TITLE, MatchTracker, compute_poll_delay
+from whitecaps_bot import posters
+from whitecaps_bot.posters import render_banner
+from whitecaps_bot.tracker import LINEUP_TITLE, MatchTracker, _banner_file, _team_side, compute_poll_delay
 
 
 logger = logging.getLogger("whitecaps_bot")
@@ -37,6 +37,25 @@ logger = logging.getLogger("whitecaps_bot")
 GOAL_HOLD_LIMIT = timedelta(seconds=30)
 # A scoreboard reading older than this can't belong to the goal being posted.
 SCORE_SEEN_MAX_AGE = timedelta(minutes=5)
+SCORING_EVENTS = {"goal", "penalty_goal", "own_goal"}
+
+
+@dataclass(frozen=True)
+class PendingGoal:
+    message: discord.Message
+    score: tuple[int, int]
+    side: str
+    minute: int
+    observed: datetime
+
+
+@dataclass(frozen=True)
+class UnscoredGoal:
+    message: discord.Message
+    event: KeyEvent
+    previous: tuple[int, int]
+    observed: datetime
+
 
 # /preview uses this when ESPN has no upcoming fixture to borrow.
 SAMPLE_MATCH = MatchState(
@@ -120,6 +139,8 @@ class WhitecapsBot(commands.Bot):
         self._last_fetched_match: MatchState | None = None
         self._last_known_match: MatchState | None = None
         self._score_change_seen_at: datetime | None = None
+        self._pending_goal: PendingGoal | None = None
+        self._unscored_goal: UnscoredGoal | None = None
         self.target_channel_id: int | None = settings.channel_id
 
     async def setup_hook(self) -> None:
@@ -266,7 +287,7 @@ class WhitecapsBot(commands.Bot):
         except Exception as exc:  # noqa: BLE001 - lineups are a bonus; never break match updates
             logger.warning("Lineup fetch failed: %s", exc)
             return
-        message = self.tracker.build_lineup_message(lineups, match)
+        message = await asyncio.to_thread(self.tracker.build_lineup_message, lineups, match)
         if message is None:
             return  # not announced yet; the next poll looks again
         embeds, files = message
@@ -296,7 +317,7 @@ class WhitecapsBot(commands.Bot):
     async def post_preview(self, channel, match: MatchState) -> None:
         """Post a full sample match into ``channel``: the match-day opener
         (banner, poll), then kickoff, goals both ways, a card, a sub, half
-        time and full time. Uses the real fixture's teams, crests and kickoff
+        time and full time. Uses the real fixture's teams and kickoff
         when given one; every score and player is made up."""
         wc_home = "whitecaps" in match.home_name.lower() or "vancouver" in match.home_name.lower()
         opp = match.away_name if wc_home else match.home_name
@@ -318,7 +339,7 @@ class WhitecapsBot(commands.Bot):
             "Not a real match."
         )
         banner = await render_banner(match)
-        file = discord.File(io.BytesIO(banner), filename=BANNER_FILENAME) if banner else None
+        file = _banner_file(banner) if banner else None
         opener = self.tracker.build_prematch_embed(match, banner=banner is not None)
         await (channel.send(embed=opener, file=file) if file else channel.send(embed=opener))
         # A one-hour poll so the preview doesn't leave a long-running vote behind.
@@ -341,21 +362,18 @@ class WhitecapsBot(commands.Bot):
             sample = t.build_facts_embed(sample_facts(match), match)
             if sample:
                 await channel.send(embed=sample)
-        lineups_msg = t.build_lineup_message(sample_lineups(match), match)
+        lineups_msg = await asyncio.to_thread(t.build_lineup_message, sample_lineups(match), match)
         if lineups_msg:
             await channel.send(embeds=lineups_msg[0], files=lineups_msg[1])
         await channel.send(embed=t.build_kickoff_embed(at(0, 0, 0)))
-        await channel.send(embed=t.build_key_event_embed(
-            ev("goal", 23, True, "Brian White", "Ryan Gauld"), at(23, 1, 0), score=score(1, 0)))
+        await self._send_goal(channel, ev("goal", 23, True, "Brian White", "Ryan Gauld"), at(23, 1, 0), score(1, 0))
         await channel.send(embed=t.build_key_event_embed(ev("yellow_card", 31, False, "Sample Player"), at(31, 1, 0)))
         await channel.send(embed=t.build_halftime_embed(at(45, 1, 0, status="HT")))
-        await channel.send(embed=t.build_key_event_embed(
-            ev("goal", 58, False, "Sample Player"), at(58, 1, 1), score=score(1, 1)))
+        await self._send_goal(channel, ev("goal", 58, False, "Sample Player"), at(58, 1, 1), score(1, 1))
         await channel.send(embed=t.build_key_event_embed(
             ev("substitution", 66, True, "Jayden Nelson", "Ryan Gauld"), at(66, 1, 1)))
-        await channel.send(embed=t.build_key_event_embed(
-            ev("goal", 81, True, "Jayden Nelson", "Brian White"), at(81, 2, 1), score=score(2, 1)))
-        await channel.send(embed=t.build_final_embed(at(90, 2, 1, status="POST")))
+        await self._send_goal(channel, ev("goal", 81, True, "Jayden Nelson", "Brian White"), at(81, 2, 1), score(2, 1))
+        await self._send_final(channel, at(90, 2, 1, status="POST"))
 
     async def on_command_error(self, ctx: commands.Context, error: commands.CommandError) -> None:
         if isinstance(error, commands.MissingPermissions):
@@ -443,6 +461,110 @@ class WhitecapsBot(commands.Bot):
         match = self._last_known_match
         return match is not None and match.state == "in"
 
+    @staticmethod
+    async def _score_art(embed, match, title, detail, score, minute=None, note=""):
+        filename = "match-score.png"
+        art = await asyncio.to_thread(
+            posters.attachment, posters.score_card, filename,
+            f"{title} poster with team names and score.", match, title, detail, score, minute, note,
+        )
+        if art:
+            embed.set_image(url=f"attachment://{filename}")
+        return art
+
+    async def _send_goal(self, destination, event, match, score, *, pending_message=None):
+        embed = self.tracker.build_key_event_embed(event, match, score=score)
+        kind = {"own_goal": "Own Goal", "penalty_goal": "Penalty Scored"}.get(event.event_type, "Goal")
+        who = event.player_name if event.player_name not in ("", "Unknown") else "Scorer unconfirmed"
+        assist = f"Assist: {event.detail}" if event.detail and event.event_type != "own_goal" else ""
+        art = await self._score_art(embed, match, kind, who, score, event.elapsed, assist)
+        if pending_message is not None:
+            return await pending_message.edit(embed=embed, attachments=[art] if art else [])
+        return await destination.send(embed=embed, **({"file": art} if art else {}))
+
+    async def _send_final(self, destination, match):
+        embed = self.tracker.build_final_embed(match)
+        label, penalties = self.tracker.final_details(match)
+        scores = (match.home_goals, match.away_goals)
+        art = await self._score_art(embed, match, "Full Time", label, scores, note=penalties)
+        await destination.send(embed=embed, **({"file": art} if art else {}))
+
+    async def _send_score_fallback(self, destination, match, previous):
+        score = (match.home_goals, match.away_goals)
+        base = tuple(value or 0 for value in previous) if previous else (0, 0)
+        delta = (score[0] - base[0], score[1] - base[1])
+        side = {(1, 0): "home", (0, 1): "away"}.get(delta)
+        if side is None:
+            embed = self.tracker.build_live_score_embed(match)
+            embed.title = "Score update"
+        else:
+            embed = self.tracker.build_score_embed(match, previous=base)
+        art = await self._score_art(embed, match, "Score Change", "Scorer to follow" if side else "",
+                                    score, match.elapsed)
+        msg = await destination.send(embed=embed, **({"file": art} if art else {}))
+        self._pending_goal = None
+        if msg is not None and side and match.elapsed is not None:
+            self._pending_goal = PendingGoal(msg, score, side, match.elapsed, datetime.now(timezone.utc))
+
+    async def _try_reconcile_goal(self, destination, event, match, board):
+        pending = self._pending_goal
+        if pending is None:
+            return False
+        # Require the same score, a close match clock and an unambiguous side.
+        # In particular, a later second goal must not replace the first post.
+        now = datetime.now(timezone.utc)
+        if now - pending.observed > SCORE_SEEN_MAX_AGE:
+            self._pending_goal = None
+            return False
+        if (
+            pending.score != board or event.elapsed is None
+            or not pending.minute - 2 <= event.elapsed <= pending.minute + 1
+        ):
+            return False
+        if event.event_type == "own_goal":
+            # ESPN may name the player who conceded it rather than the beneficiary.
+            # Reconcile only if its own wall-clock timestamp corroborates the update.
+            if event.wallclock is None:
+                return False
+        elif _team_side(event.team_name, match) != pending.side:
+            return False
+        if event.wallclock is not None and not (
+            pending.observed - SCORE_SEEN_MAX_AGE <= event.wallclock <= pending.observed + GOAL_HOLD_LIMIT
+        ):
+            return False
+        try:
+            await self._send_goal(destination, event, match, pending.score, pending_message=pending.message)
+        except discord.NotFound:
+            self._pending_goal = None
+            return False  # The original was deleted; a replacement isn't a duplicate.
+        except discord.HTTPException:
+            logger.warning("Could not edit the score fallback; will retry without posting a duplicate")
+            return True
+        self._pending_goal = None
+        self.tracker.posted_event_keys.add(event.dedupe_key)
+        return True
+
+    async def _try_fill_goal_score(self, destination, match, score):
+        pending = self._unscored_goal
+        if pending is None:
+            return False
+        self._unscored_goal = None
+        delta = (score[0] - pending.previous[0], score[1] - pending.previous[1])
+        if (
+            delta not in ((1, 0), (0, 1))
+            or datetime.now(timezone.utc) - pending.observed > SCORE_SEEN_MAX_AGE
+            or match.elapsed is None or pending.event.elapsed is None
+            or not pending.event.elapsed <= match.elapsed <= pending.event.elapsed + 2
+        ):
+            return False
+        try:
+            await self._send_goal(destination, pending.event, match, score, pending_message=pending.message)
+        except discord.NotFound:
+            return False
+        except discord.HTTPException:
+            logger.warning("Could not fill the score on the existing goal alert")
+        return True
+
     async def _update_once(self) -> None:
         match = await with_retry(lambda: self.api.get_current_or_next_whitecaps_fixture(self.settings.whitecaps_team_id))
         self._last_fetched_match = match
@@ -458,6 +580,8 @@ class WhitecapsBot(commands.Bot):
             )
             self.tracker.reset_for_new_fixture(match.fixture_id, match.starts_at)
             self._score_change_seen_at = None
+            self._pending_goal = None
+            self._unscored_goal = None
             if match.state == "post":
                 # First sighting of this match is after it ended, which means the
                 # bot just (re)started after full time. State lives in memory, so
@@ -534,7 +658,7 @@ class WhitecapsBot(commands.Bot):
         score = (match.home_goals, match.away_goals)
         prev_score = self.tracker.last_score
         prev_state = self.tracker.last_state
-        score_changed = match.state == "in" and score != prev_score
+        score_changed = match.state == "in" and None not in score and score != prev_score
         # Kickoff: state transitioned to "in" (regardless of score value from API)
         is_kickoff = match.state == "in" and prev_state != "in"
         total = (score[0] or 0) + (score[1] or 0)
@@ -560,56 +684,61 @@ class WhitecapsBot(commands.Bot):
             self.tracker.last_score_post_time = datetime.now(timezone.utc)
             await destination.send(embed=self.tracker.build_kickoff_embed(match))
 
-        # Key events — goals, cards, subs, penalties, VAR, etc.
-        goal_from_events = False
-        if match.state == "in":
+        # Replay the provider's already-fetched plays. At full time only look
+        # for an outstanding scorer, not a fresh batch of historical alerts.
+        if match.state == "in" or (
+            match.state == "post" and not self.tracker.fulltime_posted and self._pending_goal is not None
+        ):
             try:
-                events = await with_retry(lambda: self.api.get_key_events(match.fixture_id))
+                if match.state == "in":
+                    events = await with_retry(lambda: self.api.get_key_events(match.fixture_id))
+                else:
+                    events = self.api.take_prefetched_events() or []
                 for event in events:
                     if event.dedupe_key in self.tracker.posted_event_keys:
-                        # Already posted — but still counts as "covered" for
-                        # the fallback check so we don't double-post.
-                        if event.event_type in ("goal", "penalty_goal", "own_goal"):
-                            goal_from_events = True
                         continue
-                    is_goal = event.event_type in ("goal", "penalty_goal", "own_goal")
+                    is_goal = event.event_type in SCORING_EVENTS
+                    if is_goal and await self._try_reconcile_goal(destination, event, match, score):
+                        continue
+                    if match.state == "post" or (is_goal and match.has_shootout):
+                        continue
                     if not is_goal:
-                        self.tracker.posted_event_keys.add(event.dedupe_key)
                         await destination.send(embed=self.tracker.build_key_event_embed(event, match))
+                        self.tracker.posted_event_keys.add(event.dedupe_key)
                         continue
 
-                    goal_from_events = True
                     goal_score = self.tracker.goal_score(event, match)
                     if goal_score is None:
-                        # Scoreboard hasn't caught up and the scoring side is
-                        # unclear (own goal). Wait briefly rather than post a
-                        # wrong score, then post without one.
                         held = self.tracker.held_goal_since.setdefault(event.dedupe_key, datetime.now(timezone.utc))
                         if datetime.now(timezone.utc) - held < GOAL_HOLD_LIMIT:
                             continue
+                    sent = await self._send_goal(destination, event, match, goal_score)
+                    if goal_score is None and sent is not None:
+                        self._unscored_goal = UnscoredGoal(
+                            sent, event, self.tracker.displayed_score, datetime.now(timezone.utc),
+                        )
                     self.tracker.held_goal_since.pop(event.dedupe_key, None)
                     self.tracker.posted_event_keys.add(event.dedupe_key)
-                    # Reset the periodic timer so it doesn't fire again shortly
-                    # after a real goal was just posted via key events.
                     self.tracker.last_score_post_time = datetime.now(timezone.utc)
                     if goal_score is not None:
                         self.tracker.displayed_score = goal_score
-                    await destination.send(
-                        embed=self.tracker.build_key_event_embed(event, match, score=goal_score)
-                    )
-                    board = (match.home_goals or 0, match.away_goals or 0)
-                    lag = None if goal_score is None or goal_score == board else board
+                    lag = None if goal_score is None or goal_score == score else score
                     self._log_goal_timing("key event", event, scoreboard_behind=lag)
             except RuntimeError:
                 logger.warning("Key events fetch failed for fixture %s", match.fixture_id)
 
-        # Fallback: score increased but key events didn't report a goal —
-        # post a generic GOOOAL so goals are never silently missed.
-        if score_increased and not goal_from_events:
+        # Compare with the score already shown, not the mere presence of a
+        # goal anywhere in ESPN's cumulative list of plays.
+        if score_increased and not match.has_shootout and total > sum(self.tracker.displayed_score):
+            if not await self._try_fill_goal_score(destination, match, score):
+                await self._send_score_fallback(destination, match, prev_score)
             self.tracker.last_score_post_time = datetime.now(timezone.utc)
-            self.tracker.displayed_score = (score[0] or 0, score[1] or 0)
-            await destination.send(embed=self.tracker.build_score_embed(match, previous=prev_score))
+            self.tracker.displayed_score = score
             self._log_goal_timing("score change, scorer not in feed yet")
+        elif score_changed and prev_score is not None and total < prev_total:
+            self.tracker.displayed_score = score
+            self._pending_goal = None
+            self._unscored_goal = None
 
         # Periodic score update every 15 minutes during live play so users
         # see the bot is alive even in a scoreless match.
@@ -627,8 +756,8 @@ class WhitecapsBot(commands.Bot):
 
         # Full-time alert (only once)
         if match.state == "post" and not self.tracker.fulltime_posted:
+            await self._send_final(destination, match)
             self.tracker.fulltime_posted = True
-            await destination.send(embed=self.tracker.build_final_embed(match))
 
 
 def main() -> None:

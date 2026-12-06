@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import discord
 
-from whitecaps_bot import lineup as lineup_graphic
+from whitecaps_bot import posters
 from whitecaps_bot.apifootball import (
     CardEvent,
     KeyEvent,
@@ -17,7 +17,8 @@ from whitecaps_bot.apifootball import (
     SubstitutionEvent,
     TeamLineup,
 )
-from whitecaps_bot.banner import opponent_color, render_banner
+from whitecaps_bot.posters import render_banner
+from whitecaps_bot.banner import opponent_color
 from whitecaps_bot.club_colours import team_colours
 
 PST = ZoneInfo("America/Vancouver")
@@ -152,7 +153,8 @@ def _abbrev(name: str) -> str:
 
 
 def _banner_file(png: bytes) -> discord.File:
-    return discord.File(io.BytesIO(png), filename=BANNER_FILENAME)
+    return discord.File(io.BytesIO(png), filename=BANNER_FILENAME,
+                        description="Matchday poster with a line drawing of BC Place.")
 
 
 def _is_whitecaps(name: str) -> bool:
@@ -323,8 +325,7 @@ class MatchTracker:
         lines.append("Call it in the poll below. **#VWFC**")
 
         embed = discord.Embed(title=title, description="\n".join(lines), color=WHITECAPS_BLUE)
-        if match.headline and not banner:
-            # The banner already carries the round name across its top.
+        if match.headline:
             embed.set_author(name=match.headline)
         # The thumbnail is what the forum list shows next to each thread, so
         # it stays even when the banner is attached.
@@ -428,37 +429,36 @@ class MatchTracker:
             return None
         theirs = next((lu for lu in lineups if lu is not ours and len(lu.starters) == 11), None)
 
-        wc_home = _is_whitecaps(match.home_name)
-        opp_primary, opp_alt = team_colours(
-            theirs.team_name if theirs is not None else (match.away_name if wc_home else match.home_name),
-            match.away_color if wc_home else match.home_color,
-            match.away_alt_color if wc_home else match.home_alt_color,
-        )
-        opp_rgb = opponent_color(opp_primary, opp_alt)
+        def player_label(player):
+            return f"{player.name} ({player.jersey})" if player.jersey else player.name
 
-        def team_embed(lineup: TeamLineup, filename: str, title: str, color: int) -> discord.Embed:
-            lines = []
-            if lineup.formation:
-                lines.append(f"**Formation** {lineup.formation}")
-            if lineup.bench:
-                bench = ", ".join(f"{p.name} ({p.jersey})" if p.jersey else p.name for p in lineup.bench)
-                lines.append(f"**Bench** {bench}")
-            embed = discord.Embed(title=title, description="\n".join(lines) or None, color=color)
-            embed.set_image(url=f"attachment://{filename}")
-            return embed
-
-        embeds = [team_embed(ours, "lineup-whitecaps.png", LINEUP_TITLE, WHITECAPS_BLUE)]
-        files = [discord.File(io.BytesIO(lineup_graphic.compose(ours, match)), filename="lineup-whitecaps.png")]
+        entries = [(ours, "lineup-whitecaps.png", LINEUP_TITLE, WHITECAPS_BLUE)]
         if theirs is not None:
-            opp_short = _SHORT_NAMES.get(theirs.team_name, theirs.team_name)
-            # Discord reads 0x000000 as "no colour" (grey); 0x000001 shows as black.
-            color = max(1, (opp_rgb[0] << 16) | (opp_rgb[1] << 8) | opp_rgb[2])
-            embeds.append(team_embed(theirs, "lineup-opponent.png", f"{opp_short} XI", color))
-            files.append(discord.File(
-                io.BytesIO(lineup_graphic.compose(theirs, match, lineup_graphic.palette_for(opp_rgb, opp_alt))),
-                filename="lineup-opponent.png",
+            wc_home = _is_whitecaps(match.home_name)
+            primary, alternate = team_colours(
+                theirs.team_name, match.away_color if wc_home else match.home_color,
+                match.away_alt_color if wc_home else match.home_alt_color,
+            )
+            r, g, b = opponent_color(primary, alternate)
+            colour = max(1, (r << 16) | (g << 8) | b)
+            short = _SHORT_NAMES.get(theirs.team_name, theirs.team_name)
+            entries.append((theirs, "lineup-opponent.png", f"{short} XI", colour))
+
+        embeds, files = [], []
+        for lineup, filename, title, colour in entries:
+            lines = [f"**Formation** {lineup.formation}"] if lineup.formation else []
+            lines.extend(("**Starters**", ", ".join(map(player_label, lineup.starters))))
+            if lineup.bench:
+                lines.extend(("**Bench**", ", ".join(map(player_label, lineup.bench))))
+            embed = MatchTracker._finish(discord.Embed(
+                title=title, description="\n".join(lines), color=colour,
             ))
-        MatchTracker._finish(embeds[-1])
+            file = posters.attachment(posters.starting_xi, filename,
+                                      f"Starting XI poster for {lineup.team_name}.", lineup)
+            if file:
+                embed.set_image(url=f"attachment://{filename}")
+                files.append(file)
+            embeds.append(embed)
         return embeds, files
 
     @staticmethod
@@ -486,7 +486,7 @@ class MatchTracker:
             score = (match.home_goals, match.away_goals)
 
         if event.event_type in ("goal", "penalty_goal", "own_goal"):
-            who = f"**{event.player_name}**"
+            who = f"**{event.player_name}**" if event.player_name not in ("", "Unknown") else "_Scorer to follow_"
             if event.event_type == "penalty_goal":
                 who += " (penalty)"
             if event.event_type == "own_goal":
@@ -573,20 +573,35 @@ class MatchTracker:
         return MatchTracker._finish(MatchTracker._sub_body(team, sub.player_in, sub.player_out), sub.elapsed)
 
     @staticmethod
-    def build_final_embed(match: MatchState) -> discord.Embed:
-        """Build the full time post."""
+    def final_details(match: MatchState) -> tuple[str, str]:
+        """Result label and separate shootout score for text and artwork."""
+        home_pk, away_pk = match.home_shootout, match.away_shootout
         wc_opp = MatchTracker._wc_perspective(match, (match.home_goals, match.away_goals))
+        if home_pk is not None and away_pk is not None and home_pk != away_pk:
+            winner = match.home_name if home_pk > away_pk else match.away_name
+            label = "Whitecaps win" if _is_whitecaps(winner) else f"{winner} win"
+            return f"{label} on penalties", f"Penalties: {match.home_name} {home_pk}–{away_pk} {match.away_name}"
+        if match.has_shootout:
+            return "Shootout result unavailable", ""
         if wc_opp is None:
-            verdict = "Full time"
-        else:
-            wc, opp = wc_opp
-            result = "Whitecaps win" if wc > opp else "Whitecaps lose" if opp > wc else "Draw"
-            verdict = f"Full time. {result} {wc}\u2013{opp}"
-        embed = discord.Embed(
-            title=f"\U0001f3c1 {verdict}",
-            description=MatchTracker._scoreline(match),
-            color=MatchTracker._state_color(wc_opp),
-        )
+            return "Final score unavailable", ""
+        wc, opp = wc_opp
+        if wc == opp:
+            # A level match score alone cannot establish a draw or advancement.
+            return f"Level {wc}–{opp}", ""
+        result = "Whitecaps win" if wc > opp else "Whitecaps lose"
+        return f"{result} {wc}–{opp}", ""
+
+    @staticmethod
+    def build_final_embed(match: MatchState) -> discord.Embed:
+        verdict, penalties = MatchTracker.final_details(match)
+        body = MatchTracker._scoreline(match)
+        if penalties:
+            body += f"\n{penalties}"
+        outcome = (match.home_shootout, match.away_shootout) if penalties else (match.home_goals, match.away_goals)
+        wc_opp = MatchTracker._wc_perspective(match, outcome)
+        embed = discord.Embed(title=f"🏁 Full time. {verdict}", description=body,
+                              color=MatchTracker._state_color(wc_opp))
         return MatchTracker._finish(embed)
 
     @staticmethod
