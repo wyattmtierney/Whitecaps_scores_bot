@@ -178,8 +178,7 @@ async def _forum_crest_file(name: str, url: str) -> discord.File | None:
 
 
 def _set_forum_crest(embed: discord.Embed, url: str, file: discord.File | None) -> None:
-    embed.set_thumbnail(url=None)
-    embed.set_image(url=f"attachment://{FORUM_CREST_FILENAME}" if file else (url or None))
+    embed.set_thumbnail(url=f"attachment://{FORUM_CREST_FILENAME}" if file else (url or None))
 
 
 def _banner_file(png: bytes) -> discord.File:
@@ -213,6 +212,7 @@ class MatchTracker:
         self.current_fixture_id: int | None = None
         self.current_starts_at: datetime | None = None
         self.match_thread_id: int | None = None
+        self.reused_match_thread = False
         # Score shown in the last goal post. ESPN's event feed can list a goal
         # before its scoreboard counts it, so goal posts build on this rather
         # than trusting whatever the scoreboard says at that moment.
@@ -784,6 +784,7 @@ class MatchTracker:
         self.lineup_posted = False
         self.fulltime_posted = False
         self.match_thread_id = None
+        self.reused_match_thread = False
         self.displayed_score = (0, 0)
         self.held_goal_since.clear()
 
@@ -859,62 +860,36 @@ class MatchTracker:
             logger.warning("Failed to search for existing threads: %s", e)
         return None
 
-    @staticmethod
-    def _forum_banner_url(message: discord.Message) -> str | None:
-        for attachment in message.attachments:
-            if attachment.filename != BANNER_FILENAME:
-                continue
-            url = urlparse(attachment.url)
-            if url.scheme == "https" and url.hostname in {"cdn.discordapp.com", "media.discordapp.net"}:
-                # In API fields Discord refreshes expiry parameters for its own attachments.
-                return url._replace(query="", fragment="").geturl()
-        return None
-
-    async def _send_forum_banner(self, thread: discord.Thread, banner: bytes) -> discord.Message:
+    async def _send_forum_banner(self, thread: discord.Thread, banner: bytes) -> None:
         artwork = _banner_file(banner)
         try:
-            return await thread.send(file=artwork)
+            await thread.send(file=artwork)
         finally:
             artwork.close()
 
-    async def _put_banner_in_opener(
-        self, thread: discord.Thread, bot: discord.Client, match: MatchState,
-        banner_reply: discord.Message | None = None,
-    ) -> None:
-        """Keep only the crest attached to the opener; embed the banner by URL."""
+    async def _remove_banner_from_opener(self, thread: discord.Thread, bot: discord.Client) -> None:
+        """Undo the duplicated banner in today's opener, not the separate banner post."""
         if bot.user is None or thread.archived:
             return
         try:
             opener = await thread.fetch_message(thread.id)
             if opener.author.id != bot.user.id or not opener.embeds:
                 return
-            embed = opener.embeds[0].copy()
-            # An already-expanded opener must not create another copy on restart.
-            if embed.image.url and urlparse(embed.image.url).hostname in {
-                "cdn.discordapp.com", "media.discordapp.net",
-            }:
-                if urlparse(embed.image.url).path.endswith(f"/{BANNER_FILENAME}"):
-                    return
-            banner_url = self._forum_banner_url(banner_reply) if banner_reply else None
-            if not banner_url:
-                async for reply in thread.history(limit=40, oldest_first=True):
-                    if reply.id != opener.id and reply.author.id == bot.user.id:
-                        banner_url = self._forum_banner_url(reply)
-                        if banner_url:
-                            break
-            if not banner_url:
-                # The split layout has already tried to upload the banner;
-                # don't duplicate the post or remove the current image.
+            url = urlparse(opener.embeds[0].image.url or "")
+            is_banner = (
+                (url.scheme == "attachment" and url.netloc == BANNER_FILENAME)
+                or (url.scheme == "https" and url.hostname in {"cdn.discordapp.com", "media.discordapp.net"}
+                    and url.path.endswith(f"/{BANNER_FILENAME}"))
+            )
+            if not is_banner:
                 return
-            have_crest = any(a.filename == FORUM_CREST_FILENAME for a in opener.attachments)
-            _, crest_url = _opponent_crest(match)
-            embed.set_thumbnail(url=f"attachment://{FORUM_CREST_FILENAME}" if have_crest else crest_url or None)
-            embed.set_image(url=banner_url)
-            # Keep the opener's existing crest attachment without uploading the banner there.
-            updated = await opener.edit(embeds=[embed, *opener.embeds[1:]], attachments=opener.attachments)
-            logger.info("Set matchday banner in the forum opener %s", updated.jump_url)
+            embed = opener.embeds[0].copy()
+            embed.set_image(url=None)
+            keep = [attachment for attachment in opener.attachments if attachment.filename != BANNER_FILENAME]
+            updated = await opener.edit(embeds=[embed, *opener.embeds[1:]], attachments=keep)
+            logger.info("Removed duplicate matchday banner from opener %s", updated.jump_url)
         except discord.HTTPException as exc:
-            logger.warning("Could not update forum opener for %s: %s", thread.id, exc)
+            logger.warning("Could not remove the duplicated banner in %s: %s", thread.id, exc)
 
     async def ensure_match_thread(
         self,
@@ -944,9 +919,10 @@ class MatchTracker:
                 existing = await self._find_existing_thread(forum_channel, title)
                 if existing:
                     self.match_thread_id = existing.id
+                    self.reused_match_thread = True
                     self._threads_created_for.add(match.fixture_id)
                     if title == SAN_JOSE_MATCHDAY_TITLE and match.state == "pre":
-                        await self._put_banner_in_opener(existing, bot, match)
+                        await self._remove_banner_from_opener(existing, bot)
                     return existing
 
                 name, url = _opponent_crest(match)
@@ -970,8 +946,7 @@ class MatchTracker:
                 banner = await render_banner(match)
                 if banner:
                     try:
-                        banner_reply = await self._send_forum_banner(thread, banner)
-                        await self._put_banner_in_opener(thread, bot, match, banner_reply)
+                        await self._send_forum_banner(thread, banner)
                     except discord.HTTPException as exc:
                         logger.warning("Could not post matchday banner in %s: %s", thread.id, exc)
                 await self._send_prediction_poll(thread, match)
