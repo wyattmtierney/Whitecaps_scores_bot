@@ -212,7 +212,6 @@ class MatchTracker:
         self.current_fixture_id: int | None = None
         self.current_starts_at: datetime | None = None
         self.match_thread_id: int | None = None
-        self.refreshing_existing_opener = False
         # Score shown in the last goal post. ESPN's event feed can list a goal
         # before its scoreboard counts it, so goal posts build on this rather
         # than trusting whatever the scoreboard says at that moment.
@@ -239,6 +238,12 @@ class MatchTracker:
             date_text = local_date.strftime("%B %-d, %Y")
 
         if _is_whitecaps(match.home_name):
+            # The first San Jose semifinal thread used the old opener. Give its
+            # replacement a stable name so later restarts recover the new thread.
+            if date_text == "December 6, 2026" and match.away_name.strip().casefold() in {
+                "san jose earthquakes", "san jose",
+            }:
+                return "Match Day: San Jose Earthquakes @ Vancouver Whitecaps - December 6, 2026"
             return f"{match.away_name} @ Vancouver Whitecaps - {date_text}"
         return f"Vancouver Whitecaps @ {match.home_name} - {date_text}"
 
@@ -778,7 +783,6 @@ class MatchTracker:
         self.lineup_posted = False
         self.fulltime_posted = False
         self.match_thread_id = None
-        self.refreshing_existing_opener = False
         self.displayed_score = (0, 0)
         self.held_goal_since.clear()
 
@@ -854,78 +858,12 @@ class MatchTracker:
             logger.warning("Failed to search for existing threads: %s", e)
         return None
 
-    @staticmethod
-    def _banner_refresh_target(match: MatchState, now: datetime | None = None) -> bool:
-        """One-time rollout for the match whose forum post predates the artwork."""
-        local_start = match.starts_at.astimezone(PST) if match.starts_at else None
-        return (
-            match.state == "pre"
-            and local_start is not None and local_start.date().isoformat() == "2026-12-06"
-            and (now or datetime.now(timezone.utc)) < match.starts_at
-            and _is_whitecaps(match.home_name)
-            and match.away_name.strip().casefold() in {"san jose earthquakes", "san jose"}
-        )
-
     async def _send_forum_banner(self, thread: discord.Thread, banner: bytes) -> None:
         artwork = _banner_file(banner)
         try:
             await thread.send(file=artwork)
         finally:
             artwork.close()
-
-    async def _refresh_existing_banner(
-        self, thread: discord.Thread, bot: discord.Client, match: MatchState,
-    ) -> None:
-        """Make the crest the opener's only image and post the new banner inside."""
-        if bot.user is None or thread.archived:
-            return
-        try:
-            # Discord forum thread IDs equal their starter message IDs.
-            opener = await thread.fetch_message(thread.id)
-            if opener.author.id != bot.user.id or not opener.embeds:
-                return
-            if opener.embeds[0].title != self.build_prematch_embed(match).title:
-                return
-            name, url = _opponent_crest(match)
-            url = url or opener.embeds[0].thumbnail.url
-            if not url:
-                return
-            unrelated = [a for a in opener.attachments if a.filename != BANNER_FILENAME]
-            if unrelated:
-                # An upgraded opener has the crest already. Also never replace
-                # or reorder an unrelated attachment on an existing post.
-                return
-            image = opener.embeds[0].image.url
-            if image == url:
-                return
-            if image and not opener.attachments:
-                return
-            crest = await _forum_crest_file(name, url)
-            try:
-                # Publish the replacement before removing the old banner. If the
-                # opener edit failed on a prior restart, reuse the replacement.
-                async for reply in thread.history(limit=50):
-                    if reply.id != opener.id and reply.author.id == bot.user.id and any(
-                        a.filename == BANNER_FILENAME and a.description == BANNER_DESCRIPTION
-                        for a in reply.attachments
-                    ):
-                        break
-                else:
-                    banner = await render_banner(match)
-                    if banner is None or not self._banner_refresh_target(match):
-                        return
-                    await self._send_forum_banner(thread, banner)
-                if not self._banner_refresh_target(match):
-                    return
-                embeds = [entry.copy() for entry in opener.embeds]
-                _set_forum_crest(embeds[0], url, crest)
-                updated = await opener.edit(embeds=embeds, attachments=[crest] if crest else [])
-                logger.info("Updated existing matchday opener crest in %s", updated.jump_url)
-            finally:
-                if crest:
-                    crest.close()
-        except discord.HTTPException as exc:
-            logger.warning("Could not refresh matchday opener in thread %s: %s", thread.id, exc)
 
     async def ensure_match_thread(
         self,
@@ -956,9 +894,6 @@ class MatchTracker:
                 if existing:
                     self.match_thread_id = existing.id
                     self._threads_created_for.add(match.fixture_id)
-                    self.refreshing_existing_opener = self._banner_refresh_target(match)
-                    if self.refreshing_existing_opener:
-                        await self._refresh_existing_banner(existing, bot, match)
                     return existing
 
                 name, url = _opponent_crest(match)

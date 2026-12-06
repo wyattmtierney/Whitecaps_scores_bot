@@ -621,9 +621,8 @@ class WhitecapsBot(commands.Bot):
                 forum_channel_id=self.settings.forum_channel_id,
                 fallback_channel_id=self.target_channel_id,
             )
-            if not self.tracker.refreshing_existing_opener:
-                await destination.send("\U0001f514 Match thread is live. Updates will be posted here.")
-                await self._post_match_facts(destination, match)
+            await destination.send("\U0001f514 Match thread is live. Updates will be posted here.")
+            await self._post_match_facts(destination, match)
 
         if self.tracker.match_thread_id is None:
             return
