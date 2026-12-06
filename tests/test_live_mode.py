@@ -80,6 +80,7 @@ def test_header_parse_reads_live_score_and_status():
     assert update == {
         "home_goals": 1, "away_goals": 2, "elapsed": 73,
         "short_status": "IN", "long_status": "73'",
+        "home_shootout": None, "away_shootout": None,
     }
 
 

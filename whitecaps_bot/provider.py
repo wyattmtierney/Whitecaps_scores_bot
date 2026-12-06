@@ -119,15 +119,22 @@ class ScoreProvider:
     async def get_standings(self) -> list[StandingsEntry]:
         return await self.espn.get_standings()
 
+    def take_prefetched_events(self) -> list[KeyEvent] | None:
+        """Consume plays from the latest summary without making a network call."""
+        if self._prefetched_events and self._prefetched_events[0] == self._last_espn_event_id:
+            events = self._prefetched_events[1]
+            self._prefetched_events = None
+            return events
+        return None
+
     async def get_key_events(self, fixture_id: int) -> list[KeyEvent]:
         # Skip while on the fallback; anything missed is picked up (and
         # deduplicated by ESPN's IDs) once ESPN is back.
         if not (self._last_espn_event_id and self._last_fixture_from_espn):
             return []
 
-        if self._prefetched_events and self._prefetched_events[0] == self._last_espn_event_id:
-            events = self._prefetched_events[1]
-            self._prefetched_events = None
+        events = self.take_prefetched_events()
+        if events is not None:
             return events
 
         try:

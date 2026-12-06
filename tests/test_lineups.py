@@ -238,27 +238,18 @@ def test_opponent_discs_are_in_their_own_colour():
 
 
 
-def test_san_jose_lineup_uses_official_colours():
-    """ESPN sends 003da6 / ffffff (it came out grey); the table says black / blue."""
+def test_opponent_xi_shares_poster_style_but_preserves_named_text_and_embed_colour():
     from dataclasses import replace
-    from whitecaps_bot.lineup import PITCH, arrange
 
     match = replace(_match(), away_name="San Jose Earthquakes", away_color="003da6", away_alt_color="ffffff")
     payload = {"rosters": [
         _espn_roster(WC, "home", "4-2-3-1", CODES_4231),
         _espn_roster("San Jose Earthquakes", "away", "4-4-2", CODES_442),
     ]}
-    embeds, files = MatchTracker.build_lineup_message(EspnClient.parse_lineups(payload), match)
-    assert embeds[1].color.value == 0x000001            # black; 0 would show as Discord's default grey
-    img = Image.open(files[1].fp).convert("RGB")
-    sj_xi = EspnClient.parse_lineups(payload)[1]
-    rows = arrange(sj_xi)
-    left, top, right, bottom = PITCH
-    first_y, last_y = bottom - 118, top + 92
-    y = first_y - (first_y - last_y) / (len(rows) - 1)
-    gap = min((right - left - 80) / 4, 232)
-    x = (left + right) / 2 - gap * 1.5
-    disc = img.getpixel((int(x) - 22, int(y) - 22))
-    ring = img.getpixel((int(x) - 40, int(y)))
-    assert all(v <= 30 for v in disc), disc                                   # black disc, not grey
-    assert all(abs(a - b) <= 40 for a, b in zip(ring, (0x00, 0x67, 0xB1))), ring  # blue ring
+    lineups = EspnClient.parse_lineups(payload)
+    embeds, files = MatchTracker.build_lineup_message(lineups, match)
+    assert embeds[1].color.value == 0x000001
+    assert "**Starters**" in embeds[1].description
+    assert all(player.name in embeds[1].description for player in lineups[1].starters)
+    assert files[1].description == "Starting XI poster for San Jose Earthquakes."
+    assert Image.open(files[1].fp).getpixel((0, 0)) == (172, 211, 244)

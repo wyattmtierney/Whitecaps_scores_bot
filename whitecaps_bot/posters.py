@@ -1,0 +1,286 @@
+"""Offline matchday artwork. Callers supply resolved data, never API credentials."""
+from __future__ import annotations
+
+import asyncio
+import io
+import logging
+from functools import lru_cache
+from pathlib import Path
+import re
+from zoneinfo import ZoneInfo
+
+import discord
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+from whitecaps_bot.apifootball import MatchState, TeamLineup
+from whitecaps_bot.lineup import arrange, display_names
+from whitecaps_bot.club_colours import team_colours
+
+ASSETS = Path(__file__).parent / "assets"
+NAVY, CREAM, SKY, RULE = "#11172b", "#f5ead2", "#acd3f4", "#677e9c"
+SANS, DISPLAY, MONO = "WorkSans.ttf", "UnifrakturMaguntia.ttf", "IBMPlexMono-Medium.ttf"
+PT = ZoneInfo("America/Vancouver")
+logger = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=96)
+def _font(face, size):
+    font = ImageFont.truetype(str(ASSETS / "fonts" / face), size)
+    if face == SANS:
+        font.set_variation_by_name("Bold")
+    return font
+
+
+def _text(draw, xy, value, size, width, face=SANS, color=CREAM, anchor="lm"):
+    while size > 18 and draw.textlength(value, font=_font(face, size)) > width:
+        size -= 2
+    # Bound extreme provider inputs without drawing over neighbouring columns.
+    while value and draw.textlength(value, font=_font(face, size)) > width:
+        value = value[:-2].rstrip("…") + "…" if len(value) > 2 else ""
+    draw.text(xy, value, font=_font(face, size), fill=color, anchor=anchor)
+
+
+def _canvas(size, stadium=False):
+    im = Image.new("RGB", size, NAVY)
+    if stadium:
+        with Image.open(ASSETS / "bc-place-lines.png") as source:
+            mask = ImageOps.contain(source.convert("L"), (size[0], int(size[1] * .72)))
+        outline = Image.new("RGBA", mask.size, SKY)
+        outline.putalpha(mask.point(lambda alpha: int(alpha * .25)))
+        im.paste(outline, (size[0] - outline.width, size[1] - outline.height), outline)
+    d = ImageDraw.Draw(im)
+    d.rectangle((0, 0, size[0], 10), fill=SKY)
+    return im, d
+
+
+def _footer(im, d):
+    w, h = im.size
+    d.line((64, h - 92, w - 64, h - 92), fill=RULE, width=2)
+    with Image.open(ASSETS / "southsiders-roundel.png") as source:
+        badge = ImageOps.contain(source.convert("RGBA"), (52, 52))
+    im.paste(badge, (64, h - 74), badge)
+    _text(d, (132, h - 47), "VANCOUVER SOUTHSIDERS", 25, w - 198, MONO)
+
+
+def _png(im):
+    with io.BytesIO() as result:
+        im.save(result, format="PNG")
+        return result.getvalue()
+
+
+def _approved_canvas(filename):
+    with Image.open(ASSETS / filename) as source:
+        im = source.convert("RGB")
+    return im, ImageDraw.Draw(im)
+
+
+def _short_club(name):
+    return {
+        "Vancouver Whitecaps": "Whitecaps", "Vancouver Whitecaps FC": "Whitecaps",
+        "San Jose Earthquakes": "San Jose", "Seattle Sounders FC": "Seattle",
+        "Portland Timbers": "Portland", "Los Angeles Football Club": "LAFC",
+    }.get(name, name)
+
+
+def _art_teams(match):
+    """The approved layouts are in Whitecaps-first order, including away matches."""
+    home = "whitecaps" in match.home_name.lower()
+    opponent = match.away_name if home else match.home_name
+    main, secondary = team_colours(
+        opponent, match.away_color if home else match.home_color,
+        match.away_alt_color if home else match.home_alt_color,
+    )
+    def colour(value, fallback):
+        value = value.lstrip("#")
+        return f"#{value}" if re.fullmatch(r"[0-9a-fA-F]{6}", value) else fallback
+    if opponent == "San Jose Earthquakes":
+        main, secondary = "0054b3", "000000"
+    return home, _short_club(opponent), (colour(main, "#0054b3"), colour(secondary, "#090c17"))
+
+
+def _mark(im, x, y, size):
+    with Image.open(ASSETS / "southsiders-roundel.png") as source:
+        badge = ImageOps.contain(source.convert("RGBA"), (size, size))
+    im.paste(badge, (x, y), badge)
+
+
+@lru_cache(maxsize=64)
+def _heavy(size):
+    font = ImageFont.truetype(str(ASSETS / "fonts" / SANS), size)
+    font.set_variation_by_name("Black")
+    return font
+
+
+def _ink(d, box, text, *, face="heavy", align="left", colour=CREAM):
+    """Fit actual glyph bounds into the same slots as the approved mockups."""
+    x, y, w, h = box
+    get_font = _heavy if face == "heavy" else lambda n: _font(face, n)
+    if not text:
+        return
+    lo, hi = 1, max(12, h * 2)
+    while hi > lo:
+        size = (lo + hi + 1) // 2
+        x0, y0, x1, y1 = d.textbbox((0, 0), text, font=get_font(size))
+        if x1-x0 <= w and y1-y0 <= h:
+            lo = size
+        else:
+            hi = size-1
+    font = get_font(lo)
+    x0, y0, x1, y1 = d.textbbox((0, 0), text, font=font)
+    pad = (w - (x1 - x0)) / 2 if align == "center" else 0
+    d.text((x+pad-x0, y+(h-(y1-y0))/2-y0), text, font=font, fill=colour)
+
+
+def _matchup(d, opponent, separator):
+    # Optically smaller “vs/at”, as in the approved matchup lockup.
+    sizes = (70, 39, 70)
+    words = ("Whitecaps", separator, opponent)
+    for scale in range(100, 33, -2):
+        fonts = [_heavy(max(10, size * scale // 100)) for size in sizes]
+        lengths = [d.textlength(w, font=f) for w, f in zip(words, fonts)]
+        if sum(lengths) + 32 <= 735:
+            x = 42
+            for word, font, length in zip(words, fonts, lengths):
+                d.text((x, 385), word, font=font, fill=CREAM, anchor="ls")
+                x += length + 16
+            return
+    _ink(d, (42, 331, 735, 69), " ".join(words))
+
+
+def _duo(d, x, y, width, height, colours):
+    mid = x + width // 2
+    d.rectangle((x, y, mid - 1, y + height - 1), fill=colours[0])
+    d.rectangle((mid, y, x + width - 1, y + height - 1), fill=colours[1])
+
+
+def matchday(match: MatchState) -> bytes:
+    im, d = _approved_canvas("approved-matchday.jpg")
+    home, opponent, colours = _art_teams(match)
+    # Leave the mockup's original blackletter and stadium art baked into the
+    # plate. Only event data (and the club accents) changes.
+    _ink(d, (49, 70, 745, 18), " ".join((match.headline or "MATCHDAY").upper()), face=MONO)
+    _matchup(d, opponent, "vs" if home else "at")
+    _duo(d, 44, 410, 366, 14, ("#82bfed", CREAM))
+    _duo(d, 467, 410, 310, 14, colours)
+    if match.starts_at:
+        local = match.starts_at.astimezone(PT)
+        stamp = f"{local.strftime('%I:%M %p').lstrip('0')} PT"
+        _ink(d, (44, 492, 560, 78), stamp)
+        date = f"{local:%a %b} {local.day}".upper()
+        location = f"{date}  /  {match.venue.upper()}" if match.venue else date
+    else:
+        _ink(d, (44, 492, 670, 78), "Kickoff TBD")
+        location = match.venue.upper()
+    _ink(d, (49, 587, 760, 26), location, face=MONO)
+    _mark(im, 44, 631, 61)
+    return _png(im)
+
+
+def full_time(match: MatchState, verdict: str, sample: bool = False) -> bytes:
+    im, d = _approved_canvas("approved-fulltime.jpg")
+    home, opponent, colours = _art_teams(match)
+    scores = (match.home_goals, match.away_goals) if home else (match.away_goals, match.home_goals)
+    # The original design has a separate header, outcome line and score.
+    label = re.sub(r" [0-9]+[–-][0-9]+$", "", verdict)
+    _ink(d, (95, 330, 890, 57), "SAMPLE RESULT" if sample else label.upper(), align="center")
+    if None not in scores:
+        _ink(d, (105, 439, 362, 319), str(scores[0]), align="center")
+        d.rectangle((478, 584, 602, 600), fill=CREAM)
+        _ink(d, (613, 439, 362, 319), str(scores[1]), align="center")
+    else:
+        _ink(d, (90, 464, 900, 265), "Score unavailable", align="center")
+    _ink(d, (84, 794, 409, 51), "Whitecaps", face=SANS, align="center")
+    _ink(d, (587, 794, 409, 51), opponent, face=SANS, align="center")
+    _duo(d, 88, 874, 405, 17, ("#9bc6e8", CREAM))
+    _duo(d, 589, 874, 405, 17, colours)
+    _ink(d, (90, 958, 900, 26), " ".join((match.headline or "MATCH RESULT").upper()), face=MONO, align="center")
+    _ink(d, (90, 1018, 900, 23), " ".join(match.venue.upper()), face=MONO, align="center")
+    penalties = (match.home_shootout, match.away_shootout) if home else (match.away_shootout, match.home_shootout)
+    if None not in penalties and penalties[0] != penalties[1]:
+        _ink(d, (90, 1062, 900, 24), f"PENALTIES  {penalties[0]}–{penalties[1]}", face=MONO, align="center")
+    _mark(im, 60, 1210, 92)
+    return _png(im)
+
+
+def starting_xi(lineup: TeamLineup) -> bytes:
+    im, d = _canvas((1080, 1350))
+    _text(d, (64, 84), lineup.team_name.upper(), 35, 952, MONO, SKY)
+    _text(d, (64, 181), "Starting XI", 121, 952, DISPLAY)
+    formation = lineup.formation.strip()
+    parts = formation.split("-")
+    valid = all(p.isascii() and p.isdigit() and 0 < int(p) <= 10 for p in parts)
+    if valid and sum(map(int, parts)) == 10 and len(parts) > 1:
+        _text(d, (1016, 266), formation, 34, 220, MONO, SKY, "rm")
+        d.rectangle((64, 325, 1016, 1197), outline=RULE, width=3)
+        d.line((64, 761, 1016, 761), fill=RULE, width=3)
+        d.ellipse((475, 696, 605, 826), outline=RULE, width=3)
+        d.rectangle((310, 325, 770, 451), outline=RULE, width=3)
+        d.rectangle((310, 1071, 770, 1197), outline=RULE, width=3)
+        for y in (413, 761, 1109):
+            d.ellipse((536, y-4, 544, y+4), fill=RULE)
+        groups = list(reversed(arrange(lineup)))
+        names = display_names(list(lineup.starters))
+        for index, row in enumerate(groups):
+            y = 375 + index * 730 / max(1, len(groups) - 1)
+            cell = 952 / len(row)
+            for col, player in enumerate(row):
+                x = 64 + (col + .5) * cell
+                d.ellipse((x-28, y-28, x+28, y+28), fill=SKY)
+                _text(d, (x, y), player.jersey or "?", 32, 48, SANS, NAVY, "mm")
+                label = names.get(player.name) or player.name
+                half_label = min(cell/2-4, d.textlength(label, font=_font(SANS, 38))/2+8)
+                d.rounded_rectangle((x-half_label, y+35, x+half_label, y+79), radius=6, fill=NAVY)
+                _text(d, (x, y+57), label, 38, cell-18, SANS, CREAM, "mm")
+    else:
+        _text(d, (64, 275), "FORMATION NOT AVAILABLE", 28, 952, MONO, SKY)
+        for index, player in enumerate(lineup.starters):
+            y = 350 + index * 81
+            _text(d, (64, y), player.jersey or "?", 38, 70, MONO, SKY)
+            _text(d, (152, y), player.name, 43, 864)
+            d.line((64, y+34, 1016, y+34), fill=RULE, width=2)
+    _footer(im, d)
+    return _png(im)
+
+
+def score_card(match: MatchState, title: str, detail: str, score, minute=None, note="") -> bytes:
+    im, d = _canvas((1080, 1350), stadium=True)
+    kicker = "MATCHDAY / RESULT" if match.state == "post" else "MATCHDAY / LIVE"
+    if minute is not None:
+        kicker += f"   /   {minute}′"
+    _text(d, (64, 84), kicker, 34, 952, MONO, SKY)
+    _text(d, (64, 204), title, 136, 952, DISPLAY)
+    d.line((64, 312, 1016, 312), fill=SKY, width=3)
+    if detail:
+        _text(d, (64, 401), detail, 61, 952)
+    home, away = score if score is not None else (None, None)
+    if home is not None and away is not None:
+        _text(d, (290, 669), str(home), 254, 395, anchor="mm")
+        _text(d, (540, 669), "–", 96, 95, color=SKY, anchor="mm")
+        _text(d, (790, 669), str(away), 254, 395, anchor="mm")
+    else:
+        _text(d, (540, 669), "Score unavailable" if match.state == "post" else "Score updating",
+              73, 952, anchor="mm")
+    _text(d, (290, 883), match.home_name, 49, 426, anchor="mm")
+    _text(d, (790, 883), match.away_name, 49, 426, anchor="mm")
+    d.line((77, 953, 503, 953), fill=SKY, width=5)
+    d.line((577, 953, 1003, 953), fill=SKY, width=5)
+    if note:
+        _text(d, (64, 1066), note, 38, 952, MONO)
+    _footer(im, d)
+    return _png(im)
+
+
+def attachment(renderer, filename, alt, *args) -> discord.File | None:
+    try:
+        return discord.File(io.BytesIO(renderer(*args)), filename=filename, description=alt[:1024])
+    except Exception:
+        logger.exception("Could not render %s; sending match text without the image", filename)
+        return None
+
+
+async def render_banner(match: MatchState) -> bytes | None:
+    try:
+        return await asyncio.to_thread(matchday, match)
+    except Exception:
+        logger.exception("Could not render matchday banner; sending text only")
+        return None

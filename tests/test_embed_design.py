@@ -82,7 +82,7 @@ def test_at_most_one_emoji_in_titles():
 def test_full_time_states_the_result():
     assert "Whitecaps win 1–0" in MatchTracker.build_final_embed(_match(0, 1, status="POST")).title
     assert "Whitecaps lose 0–2" in MatchTracker.build_final_embed(_match(2, 0, status="POST")).title
-    assert "Draw 1–1" in MatchTracker.build_final_embed(_match(1, 1, status="POST")).title
+    assert "Level 1–1" in MatchTracker.build_final_embed(_match(1, 1, status="POST")).title
 
 
 def test_fallback_goal_knows_who_scored_from_previous_score():

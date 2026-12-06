@@ -30,6 +30,26 @@ ESPN_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/
 ESPN_SUMMARY_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary"
 ESPN_STANDINGS_URL = "https://site.api.espn.com/apis/v2/sports/soccer/usa.1/standings"
 
+def _optional_score(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value >= 0:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,3}", value.strip()):
+        return int(value)
+    return None
+
+
+def _status_text(status: dict) -> str:
+    primary = status.get("detail") or status.get("description") or status.get("shortDetail") or ""
+    # Keep the normal text stable, but don't lose a shootout flag found only
+    # in a machine-readable status name or another detail field.
+    hints = " ".join(str(status.get(k) or "") for k in ("name", "detail", "description", "shortDetail")).lower()
+    if any(hint in hints for hint in ("penalt", "shootout", "shoot-out", "full pk")):
+        return f"{primary} (shootout)".strip()
+    return primary
+
+
 _CANADIAN_NETWORKS = frozenset({"TSN", "TSN1", "TSN2", "TSN3", "TSN4", "TSN5", "TSN+", "RDS", "RDS2", "CTV"})
 
 # US networks that are not available in Canada → replaced with Canadian equivalents.
@@ -301,11 +321,11 @@ class EspnClient:
             fixture_id=int(event.get("id")),
             home_name=home_name,
             away_name=away_name,
-            home_goals=int(home.get("score") or 0),
-            away_goals=int(away.get("score") or 0),
+            home_goals=_optional_score(home.get("score")),
+            away_goals=_optional_score(away.get("score")),
             elapsed=elapsed,
             short_status=(status_type.get("state") or "pre").upper(),
-            long_status=status_type.get("detail") or status_type.get("description") or "",
+            long_status=_status_text(status_type),
             starts_at=starts_at,
             venue=venue,
             broadcasts=tuple(broadcasts),
@@ -318,6 +338,8 @@ class EspnClient:
             headline=self._competition_headline(comp),
             home_abbr=str(home_team.get("abbreviation") or ""),
             away_abbr=str(away_team.get("abbreviation") or ""),
+            home_shootout=_optional_score(home.get("shootoutScore")),
+            away_shootout=_optional_score(away.get("shootoutScore")),
         )
 
     @staticmethod
@@ -646,10 +668,9 @@ class EspnClient:
         state = status_type.get("state")
         if home is None or away is None or state not in ("pre", "in", "post"):
             return None
-        try:
-            home_goals = int(home.get("score") or 0)
-            away_goals = int(away.get("score") or 0)
-        except (TypeError, ValueError):
+        home_goals = _optional_score(home.get("score"))
+        away_goals = _optional_score(away.get("score"))
+        if state == "in" and (home_goals is None or away_goals is None):
             return None
 
         detail = status_type.get("shortDetail") or status_type.get("detail") or ""
@@ -657,9 +678,11 @@ class EspnClient:
         return {
             "home_goals": home_goals,
             "away_goals": away_goals,
+            "home_shootout": _optional_score(home.get("shootoutScore")),
+            "away_shootout": _optional_score(away.get("shootoutScore")),
             "elapsed": int(m.group(1)) if m else None,
             "short_status": state.upper(),
-            "long_status": status_type.get("detail") or status_type.get("description") or "",
+            "long_status": _status_text(status_type),
         }
 
     async def get_key_events(self, event_id: str, fixture_id: int, timeout: float | None = None) -> list[KeyEvent]:
@@ -710,6 +733,13 @@ class EspnClient:
         """Classify an ESPN play into a key event type, or None to skip."""
         play_type = ((play.get("type") or {}).get("text") or "").lower()
         text = (play.get("text") or "").lower()
+
+        period = play.get("period") or {}
+        period_number = period.get("number") if isinstance(period, dict) else period
+        if str(period_number) == "5" or any(
+            marker in f"{play_type} {text}" for marker in ("shootout", "shoot-out", "penalty shoot out")
+        ):
+            return None
 
         # VAR / video review — check before goals since VAR text often contains "goal"
         if "var" in play_type or "var" in text or "video review" in play_type or "video review" in text:

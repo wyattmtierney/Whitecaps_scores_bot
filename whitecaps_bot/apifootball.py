@@ -100,6 +100,17 @@ class MatchState:
     headline: str = ""
     home_abbr: str = ""
     away_abbr: str = ""
+    home_shootout: int | None = None
+    away_shootout: int | None = None
+
+    @property
+    def has_shootout(self) -> bool:
+        detail = self.long_status.lower()
+        return (
+            self.home_shootout is not None or self.away_shootout is not None
+            or self.short_status.upper() in {"PEN", "P"}
+            or any(hint in detail for hint in ("penalt", "shootout", "shoot-out"))
+        )
 
     @property
     def state(self) -> str:
@@ -275,6 +286,7 @@ class ApiFootballClient:
         teams = item.get("teams", {})
         goals = item.get("goals", {})
         status = fixture.get("status", {})
+        penalties = (item.get("score") or {}).get("penalty") or {}
 
         starts_at_raw = fixture.get("date")
         starts_at = None
@@ -287,6 +299,8 @@ class ApiFootballClient:
             away_name=teams.get("away", {}).get("name", "Away"),
             home_goals=goals.get("home"),
             away_goals=goals.get("away"),
+            home_shootout=penalties.get("home"),
+            away_shootout=penalties.get("away"),
             elapsed=status.get("elapsed"),
             short_status=status.get("short", ""),
             long_status=status.get("long", ""),
