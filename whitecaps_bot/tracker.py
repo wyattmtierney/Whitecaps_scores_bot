@@ -104,6 +104,7 @@ FOOTER = "Data: ESPN"
 BANNER_FILENAME = "matchday.png"
 BANNER_DESCRIPTION = "Matchday poster with a line drawing of BC Place."
 FORUM_CREST_FILENAME = "opponent-crest.png"
+SAN_JOSE_MATCHDAY_TITLE = "Match Day: San Jose Earthquakes @ Vancouver Whitecaps - December 6, 2026"
 POLL_CLOSE_BEFORE_KICKOFF = timedelta(hours=1)
 LINEUP_TITLE = "\U0001f4cb Starting XI"
 LINEUP_WINDOW = timedelta(minutes=90)   # start looking for lineups this long before kickoff
@@ -243,7 +244,7 @@ class MatchTracker:
             if date_text == "December 6, 2026" and match.away_name.strip().casefold() in {
                 "san jose earthquakes", "san jose",
             }:
-                return "Match Day: San Jose Earthquakes @ Vancouver Whitecaps - December 6, 2026"
+                return SAN_JOSE_MATCHDAY_TITLE
             return f"{match.away_name} @ Vancouver Whitecaps - {date_text}"
         return f"Vancouver Whitecaps @ {match.home_name} - {date_text}"
 
@@ -858,12 +859,62 @@ class MatchTracker:
             logger.warning("Failed to search for existing threads: %s", e)
         return None
 
-    async def _send_forum_banner(self, thread: discord.Thread, banner: bytes) -> None:
+    @staticmethod
+    def _forum_banner_url(message: discord.Message) -> str | None:
+        for attachment in message.attachments:
+            if attachment.filename != BANNER_FILENAME:
+                continue
+            url = urlparse(attachment.url)
+            if url.scheme == "https" and url.hostname in {"cdn.discordapp.com", "media.discordapp.net"}:
+                # In API fields Discord refreshes expiry parameters for its own attachments.
+                return url._replace(query="", fragment="").geturl()
+        return None
+
+    async def _send_forum_banner(self, thread: discord.Thread, banner: bytes) -> discord.Message:
         artwork = _banner_file(banner)
         try:
-            await thread.send(file=artwork)
+            return await thread.send(file=artwork)
         finally:
             artwork.close()
+
+    async def _put_banner_in_opener(
+        self, thread: discord.Thread, bot: discord.Client, match: MatchState,
+        banner_reply: discord.Message | None = None,
+    ) -> None:
+        """Keep only the crest attached to the opener; embed the banner by URL."""
+        if bot.user is None or thread.archived:
+            return
+        try:
+            opener = await thread.fetch_message(thread.id)
+            if opener.author.id != bot.user.id or not opener.embeds:
+                return
+            embed = opener.embeds[0].copy()
+            # An already-expanded opener must not create another copy on restart.
+            if embed.image.url and urlparse(embed.image.url).hostname in {
+                "cdn.discordapp.com", "media.discordapp.net",
+            }:
+                if urlparse(embed.image.url).path.endswith(f"/{BANNER_FILENAME}"):
+                    return
+            banner_url = self._forum_banner_url(banner_reply) if banner_reply else None
+            if not banner_url:
+                async for reply in thread.history(limit=40, oldest_first=True):
+                    if reply.id != opener.id and reply.author.id == bot.user.id:
+                        banner_url = self._forum_banner_url(reply)
+                        if banner_url:
+                            break
+            if not banner_url:
+                # The split layout has already tried to upload the banner;
+                # don't duplicate the post or remove the current image.
+                return
+            have_crest = any(a.filename == FORUM_CREST_FILENAME for a in opener.attachments)
+            _, crest_url = _opponent_crest(match)
+            embed.set_thumbnail(url=f"attachment://{FORUM_CREST_FILENAME}" if have_crest else crest_url or None)
+            embed.set_image(url=banner_url)
+            # Keep the opener's existing crest attachment without uploading the banner there.
+            updated = await opener.edit(embeds=[embed, *opener.embeds[1:]], attachments=opener.attachments)
+            logger.info("Set matchday banner in the forum opener %s", updated.jump_url)
+        except discord.HTTPException as exc:
+            logger.warning("Could not update forum opener for %s: %s", thread.id, exc)
 
     async def ensure_match_thread(
         self,
@@ -894,6 +945,8 @@ class MatchTracker:
                 if existing:
                     self.match_thread_id = existing.id
                     self._threads_created_for.add(match.fixture_id)
+                    if title == SAN_JOSE_MATCHDAY_TITLE and match.state == "pre":
+                        await self._put_banner_in_opener(existing, bot, match)
                     return existing
 
                 name, url = _opponent_crest(match)
@@ -917,7 +970,8 @@ class MatchTracker:
                 banner = await render_banner(match)
                 if banner:
                     try:
-                        await self._send_forum_banner(thread, banner)
+                        banner_reply = await self._send_forum_banner(thread, banner)
+                        await self._put_banner_in_opener(thread, bot, match, banner_reply)
                     except discord.HTTPException as exc:
                         logger.warning("Could not post matchday banner in %s: %s", thread.id, exc)
                 await self._send_prediction_poll(thread, match)
