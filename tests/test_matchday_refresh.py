@@ -15,6 +15,34 @@ MATCH = replace(
 )
 OLD = "San Jose Earthquakes @ Vancouver Whitecaps - December 6, 2026"
 NEW = f"Match Day: {OLD}"
+BANNER_URL = "https://cdn.discordapp.com/attachments/3/6/matchday.png"
+
+
+def setup_forum_messages(thread):
+    author = SimpleNamespace(id=7)
+    crest = SimpleNamespace(filename=module.FORUM_CREST_FILENAME)
+    embed = module.MatchTracker.build_prematch_embed(MATCH)
+    embed.set_image(url="attachment://opponent-crest.png")
+    opener = SimpleNamespace(id=3, author=author, embeds=[embed], attachments=[crest],
+                             jump_url="https://discord.com/channels/1/3/3")
+
+    async def edit(**kwargs):
+        opener.embeds = kwargs["embeds"]
+        return opener
+
+    opener.edit = AsyncMock(side_effect=edit)
+    reply = SimpleNamespace(id=4, author=author, attachments=[
+        SimpleNamespace(filename=module.BANNER_FILENAME, url=BANNER_URL + "?ex=123&hm=456"),
+    ])
+    thread.send.return_value = reply
+    thread.fetch_message = AsyncMock(return_value=opener)
+    thread.opener = opener
+
+    async def history(**kwargs):
+        yield opener
+        yield reply
+
+    thread.history = history
 
 
 def test_replacement_title_is_specific_to_one_match_and_stable_live():
@@ -35,7 +63,8 @@ def test_new_forum_thread_keeps_old_thread_and_is_recovered_after_restart(monkey
     monkeypatch.setattr(module, "render_banner", AsyncMock(return_value=b"offline fixture"))
     monkeypatch.setattr(module, "_forum_crest_file", AsyncMock(return_value=crest))
     old = SimpleNamespace(id=2, name=OLD, send=AsyncMock(), edit=AsyncMock())
-    new = SimpleNamespace(id=3, name=NEW, send=AsyncMock())
+    new = SimpleNamespace(id=3, name=NEW, archived=False, send=AsyncMock())
+    setup_forum_messages(new)
     current = module.MatchTracker()
     rebooted = module.MatchTracker()
     monkeypatch.setattr(current, "_send_prediction_poll", AsyncMock())
@@ -51,7 +80,7 @@ def test_new_forum_thread_keeps_old_thread_and_is_recovered_after_restart(monkey
 
     monkeypatch.setattr(module.discord, "ForumChannel", Forum)
     forum = Forum()
-    bot = SimpleNamespace(get_channel=lambda _: forum)
+    bot = SimpleNamespace(get_channel=lambda _: forum, user=SimpleNamespace(id=7))
 
     async def scenario():
         assert await current.ensure_match_thread(bot, MATCH, 1, None) is new
@@ -68,6 +97,28 @@ def test_new_forum_thread_keeps_old_thread_and_is_recovered_after_restart(monkey
     rebooted._send_prediction_poll.assert_not_awaited()
     new.send.assert_awaited_once()
     assert new.send.await_args.kwargs["file"].filename == module.BANNER_FILENAME
+    edit = new.opener.edit.await_args.kwargs
+    assert edit["embeds"][0].image.url == BANNER_URL
+    assert edit["embeds"][0].thumbnail.url == "attachment://opponent-crest.png"
+    assert [x.filename for x in edit["attachments"]] == ["opponent-crest.png"]
     assert current.match_thread_id == rebooted.match_thread_id == new.id
     old.send.assert_not_awaited()
     old.edit.assert_not_awaited()
+
+
+
+def test_existing_thread_moves_the_banner_back_into_opener_without_a_new_post():
+    thread = SimpleNamespace(id=3, archived=False, send=AsyncMock())
+    setup_forum_messages(thread)
+    tracker = module.MatchTracker()
+    bot = SimpleNamespace(user=SimpleNamespace(id=7))
+
+    async def scenario():
+        await tracker._put_banner_in_opener(thread, bot, MATCH)
+        await tracker._put_banner_in_opener(thread, bot, MATCH)
+
+    asyncio.run(scenario())
+    thread.send.assert_not_awaited()
+    thread.opener.edit.assert_awaited_once()
+    assert thread.opener.embeds[0].image.url == BANNER_URL
+    assert thread.opener.embeds[0].thumbnail.url == "attachment://opponent-crest.png"
