@@ -44,10 +44,9 @@ def _canvas(size, stadium=False):
     im = Image.new("RGB", size, NAVY)
     if stadium:
         with Image.open(ASSETS / "bc-place-lines.png") as source:
-            mask = ImageOps.contain(source.convert("L"), (size[0], int(size[1] * .72)))
-        outline = Image.new("RGBA", mask.size, SKY)
-        outline.putalpha(mask.point(lambda alpha: int(alpha * .25)))
-        im.paste(outline, (size[0] - outline.width, size[1] - outline.height), outline)
+            # Cover the portrait card with a centre crop; do not stretch the stadium.
+            mask = ImageOps.fit(source.convert("L"), size, method=Image.Resampling.LANCZOS)
+        im.paste(SKY, (0, 0, *size), mask.point(lambda alpha: int(alpha * .20)))
     d = ImageDraw.Draw(im)
     d.rectangle((0, 0, size[0], 10), fill=SKY)
     return im, d
