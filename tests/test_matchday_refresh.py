@@ -22,7 +22,8 @@ def setup_forum_messages(thread):
     author = SimpleNamespace(id=7)
     crest = SimpleNamespace(filename=module.FORUM_CREST_FILENAME)
     embed = module.MatchTracker.build_prematch_embed(MATCH)
-    embed.set_image(url="attachment://opponent-crest.png")
+    embed.set_thumbnail(url="attachment://opponent-crest.png")
+    embed.set_image(url=BANNER_URL + "?ex=123")
     opener = SimpleNamespace(id=3, author=author, embeds=[embed], attachments=[crest],
                              jump_url="https://discord.com/channels/1/3/3")
 
@@ -92,33 +93,35 @@ def test_new_forum_thread_keeps_old_thread_and_is_recovered_after_restart(monkey
     kwargs = forum.create_thread.await_args.kwargs
     assert kwargs["name"] == NEW
     assert kwargs["file"] is crest
-    assert kwargs["embed"].image.url == "attachment://opponent-crest.png"
+    assert kwargs["embed"].image.url is None
+    assert kwargs["embed"].thumbnail.url == "attachment://opponent-crest.png"
     current._send_prediction_poll.assert_awaited_once_with(new, MATCH)
     rebooted._send_prediction_poll.assert_not_awaited()
     new.send.assert_awaited_once()
     assert new.send.await_args.kwargs["file"].filename == module.BANNER_FILENAME
     edit = new.opener.edit.await_args.kwargs
-    assert edit["embeds"][0].image.url == BANNER_URL
+    assert edit["embeds"][0].image.url is None
     assert edit["embeds"][0].thumbnail.url == "attachment://opponent-crest.png"
     assert [x.filename for x in edit["attachments"]] == ["opponent-crest.png"]
     assert current.match_thread_id == rebooted.match_thread_id == new.id
+    assert rebooted.reused_match_thread
     old.send.assert_not_awaited()
     old.edit.assert_not_awaited()
 
 
 
-def test_existing_thread_moves_the_banner_back_into_opener_without_a_new_post():
+def test_existing_thread_removes_only_the_opener_banner():
     thread = SimpleNamespace(id=3, archived=False, send=AsyncMock())
     setup_forum_messages(thread)
     tracker = module.MatchTracker()
     bot = SimpleNamespace(user=SimpleNamespace(id=7))
 
     async def scenario():
-        await tracker._put_banner_in_opener(thread, bot, MATCH)
-        await tracker._put_banner_in_opener(thread, bot, MATCH)
+        await tracker._remove_banner_from_opener(thread, bot)
+        await tracker._remove_banner_from_opener(thread, bot)
 
     asyncio.run(scenario())
     thread.send.assert_not_awaited()
     thread.opener.edit.assert_awaited_once()
-    assert thread.opener.embeds[0].image.url == BANNER_URL
+    assert thread.opener.embeds[0].image.url is None
     assert thread.opener.embeds[0].thumbnail.url == "attachment://opponent-crest.png"
