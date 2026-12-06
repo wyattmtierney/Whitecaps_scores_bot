@@ -238,7 +238,7 @@ def test_opponent_discs_are_in_their_own_colour():
 
 
 
-def test_opponent_xi_shares_poster_style_but_preserves_named_text_and_embed_colour():
+def test_opponent_xi_uses_its_club_palette_and_preserves_named_text():
     from dataclasses import replace
 
     match = replace(_match(), away_name="San Jose Earthquakes", away_color="003da6", away_alt_color="ffffff")
@@ -252,4 +252,56 @@ def test_opponent_xi_shares_poster_style_but_preserves_named_text_and_embed_colo
     assert "**Starters**" in embeds[1].description
     assert all(player.name in embeds[1].description for player in lineups[1].starters)
     assert files[1].description == "Starting XI poster for San Jose Earthquakes."
-    assert Image.open(files[1].fp).getpixel((0, 0)) == (172, 211, 244)
+    whitecaps, opponent = [Image.open(file.fp) for file in files]
+    assert whitecaps.getpixel((5, 5)) != opponent.getpixel((5, 5))
+    assert opponent.getpixel((5, 5)) == (0, 0, 0)
+    assert opponent.getpixel((800, 5)) == (0, 103, 177)
+    from whitecaps_bot.posters import lineup_club_palette
+    assert opponent.getpixel((540, 1077)) == lineup_club_palette("000000", "0067B1").ring
+    assert opponent.getpixel((540, 1092)) == (0, 0, 0)
+    assert whitecaps.getpixel((540, 1077)) != opponent.getpixel((540, 1077))
+
+
+def test_xi_numbers_choose_high_contrast_on_light_and_dark_team_fills():
+    from whitecaps_bot.posters import _lineup_number_colour
+
+    assert _lineup_number_colour((0, 0, 0)) == "#ffffff"
+    assert _lineup_number_colour((240, 238, 222)) == "#000000"
+    assert _lineup_number_colour((0, 103, 177)) == "#ffffff"
+
+
+
+def test_club_accent_is_lifted_only_enough_to_read_on_navy():
+    from whitecaps_bot.posters import _lineup_luminance, _lineup_text_accent
+
+    for colour in ((0, 103, 177), (0, 0, 0), (0, 225, 0), (255, 255, 255)):
+        accent = _lineup_text_accent(colour)
+        assert (_lineup_luminance(accent) + .05) / (_lineup_luminance((17, 23, 43)) + .05) >= 4.5
+
+
+
+def test_away_xi_preserves_a_light_opponent_primary_and_exact_team_strips():
+    from dataclasses import replace
+
+    match = replace(_match(), home_name="Inter Miami CF", away_name=WC,
+                    home_color="ffffff", home_alt_color="ffffff")
+    payload = {"rosters": [
+        _espn_roster("Inter Miami CF", "home", "", CODES_442),
+        _espn_roster(WC, "away", "4-2-3-1", CODES_4231),
+    ]}
+    lineups = EspnClient.parse_lineups(payload)
+    embeds, files = MatchTracker.build_lineup_message(lineups, match)
+    assert embeds[0].title == LINEUP_TITLE
+    opponent = Image.open(files[1].fp)
+    assert opponent.getpixel((5, 5)) == (247, 181, 205)  # pink Miami primary, not an ESPN fallback
+    assert opponent.getpixel((800, 5)) == (35, 31, 32)
+    assert all(player.name in embeds[1].description for player in lineups[0].starters)
+
+
+def test_dark_club_outline_is_visible_without_changing_official_strip():
+    from whitecaps_bot.posters import _lineup_luminance, lineup_club_palette
+
+    pal = lineup_club_palette("000000", "002455")
+    assert pal.bar == ((0, 0, 0), (0, 36, 85))
+    navy = _lineup_luminance((17, 23, 43))
+    assert (_lineup_luminance(pal.ring) + .05) / (navy + .05) >= 3
