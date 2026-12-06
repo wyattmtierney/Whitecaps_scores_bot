@@ -47,7 +47,7 @@ def test_each_artwork_is_a_real_offline_png():
         (posters.starting_xi(xi), (1080, 1350)),
         (posters.starting_xi(replace(xi, formation="")), (1080, 1350)),
         (posters.score_card(live, "Goal", "Emmanuel Sabbi", (0, 1), 57), (1080, 1350)),
-        (posters.score_card(final, "Full Time", "Whitecaps win", (0, 1)), (1080, 1350)),
+        (posters.full_time(final, "Whitecaps win"), (1080, 1350)),
     ):
         image = Image.open(io.BytesIO(png))
         assert image.format == "PNG" and image.size == size
@@ -115,6 +115,7 @@ def test_render_failure_keeps_lineup_text_and_live_messages(monkeypatch):
     monkeypatch.setattr(posters, "starting_xi", no_image)
     monkeypatch.setattr(posters, "matchday", no_image)
     monkeypatch.setattr(posters, "score_card", no_image)
+    monkeypatch.setattr(posters, "full_time", no_image)
 
     async def replay():
         assert await posters.render_banner(SAMPLE_MATCH) is None
@@ -173,3 +174,30 @@ def test_shootout_kick_is_not_parsed_as_a_match_goal():
     play = {"type": {"text": "Penalty - Scored"}, "period": {"number": 5}}
     assert EspnClient._classify_play(play) is None
     assert EspnClient._classify_play({**play, "period": {"number": 1}}) == "penalty_goal"
+
+
+
+def test_approved_layout_is_whitecaps_first_even_on_the_road():
+    from unittest.mock import patch
+
+    m = replace(_match((1, 2), status="POST"), venue="America First Field")
+    with patch.object(posters, "_ink", wraps=posters._ink) as ink:
+        posters.full_time(m, "Whitecaps win 2–1")
+        calls = {tuple(call.args[1]): call.args[2] for call in ink.call_args_list}
+    assert calls[(105, 439, 362, 319)] == "2"
+    assert calls[(613, 439, 362, 319)] == "1"
+    assert calls[(84, 794, 409, 51)] == "Whitecaps"
+    assert calls[(587, 794, 409, 51)] == HOME
+    assert calls[(90, 1018, 900, 23)] == " ".join("AMERICA FIRST FIELD")
+
+
+def test_approved_result_can_show_separate_whitecaps_first_shootout():
+    from unittest.mock import patch
+
+    m = replace(_match((1, 1), status="POST"), home_shootout=3, away_shootout=4)
+    with patch.object(posters, "_ink", wraps=posters._ink) as ink:
+        posters.full_time(m, "Whitecaps win on penalties")
+        calls = {tuple(call.args[1]): call.args[2] for call in ink.call_args_list}
+    assert calls[(105, 439, 362, 319)] == "1"
+    assert calls[(613, 439, 362, 319)] == "1"
+    assert calls[(90, 1062, 900, 24)] == "PENALTIES  4–3"

@@ -373,7 +373,7 @@ class WhitecapsBot(commands.Bot):
         await channel.send(embed=t.build_key_event_embed(
             ev("substitution", 66, True, "Jayden Nelson", "Ryan Gauld"), at(66, 1, 1)))
         await self._send_goal(channel, ev("goal", 81, True, "Jayden Nelson", "Brian White"), at(81, 2, 1), score(2, 1))
-        await self._send_final(channel, at(90, 2, 1, status="POST"))
+        await self._send_final(channel, at(90, 2, 1, status="POST"), sample=True)
 
     async def on_command_error(self, ctx: commands.Context, error: commands.CommandError) -> None:
         if isinstance(error, commands.MissingPermissions):
@@ -482,11 +482,16 @@ class WhitecapsBot(commands.Bot):
             return await pending_message.edit(embed=embed, attachments=[art] if art else [])
         return await destination.send(embed=embed, **({"file": art} if art else {}))
 
-    async def _send_final(self, destination, match):
+    async def _send_final(self, destination, match, *, sample=False):
         embed = self.tracker.build_final_embed(match)
-        label, penalties = self.tracker.final_details(match)
-        scores = (match.home_goals, match.away_goals)
-        art = await self._score_art(embed, match, "Full Time", label, scores, note=penalties)
+        label, _ = self.tracker.final_details(match)
+        filename = "match-score.png"
+        art = await asyncio.to_thread(
+            posters.attachment, posters.full_time, filename, "Full-time poster with the final score.",
+            match, label, sample,
+        )
+        if art:
+            embed.set_image(url=f"attachment://{filename}")
         await destination.send(embed=embed, **({"file": art} if art else {}))
 
     async def _send_score_fallback(self, destination, match, previous):
