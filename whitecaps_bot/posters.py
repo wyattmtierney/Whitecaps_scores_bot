@@ -214,17 +214,39 @@ def _lineup_number_colour(rgb: tuple[int, int, int]) -> str:
     return "#ffffff" if 1.05 / (luminance + .05) >= (luminance + .05) / .05 else "#000000"
 
 
-def _lineup_text_accent(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
-    # Brighten the hue only where it carries text, not on the official club strip.
+def _lineup_on_navy(rgb: tuple[int, int, int], minimum: float) -> tuple[int, int, int]:
     background = _lineup_luminance((17, 23, 43))
-    while (_lineup_luminance(rgb) + .05) / (background + .05) < 4.5:
+    while (_lineup_luminance(rgb) + .05) / (background + .05) < minimum:
         rgb = tuple((3 * channel + 255) // 4 for channel in rgb)
     return rgb
 
 
+def _lineup_text_accent(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
+    # Brighten only the text accent, not the official club strip.
+    return _lineup_on_navy(rgb, 4.5)
+
+
+def lineup_club_palette(primary: str, secondary: str) -> Palette:
+    """Use exact club colours on large swatches; adjust only small visible roles."""
+    def parse(value):
+        value = value.lstrip("#")
+        return tuple(bytes.fromhex(value)) if re.fullmatch(r"[0-9A-Fa-f]{6}", value) else None
+
+    primary_rgb, secondary_rgb = parse(primary), parse(secondary)
+    base = primary_rgb or secondary_rgb or (165, 170, 180)
+    trim = secondary_rgb or (243, 241, 235)
+    accent = max((base, trim), key=lambda rgb: max(rgb) - min(rgb))
+    # On a dark shirt disc, lift the outline so it separates from the pitch.
+    ring = trim
+    if (_lineup_luminance(base) + .05) / (_lineup_luminance((17, 23, 43)) + .05) < 3:
+        ring = _lineup_on_navy(trim if trim != base else accent, 3)
+    number = tuple(bytes.fromhex(_lineup_number_colour(base)[1:]))
+    return Palette(accent=accent, bar=(base, trim), disc=base, number=number, ring=ring)
+
+
 def starting_xi(lineup: TeamLineup, palette: Palette = WHITECAPS) -> bytes:
     im, d = _canvas((1080, 1350))
-    accent = _lineup_text_accent(palette.accent if palette is WHITECAPS else palette.ring)
+    accent = _lineup_text_accent(palette.accent)
     number = _lineup_number_colour(palette.disc)
     _duo(d, 0, 0, 1080, 18, palette.bar)
     _text(d, (64, 84), lineup.team_name.upper(), 35, 952, MONO, accent)

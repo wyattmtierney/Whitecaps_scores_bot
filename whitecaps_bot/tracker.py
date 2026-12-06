@@ -22,7 +22,7 @@ from whitecaps_bot.apifootball import (
 from whitecaps_bot.posters import render_banner
 from whitecaps_bot.banner import LOGO_TIMEOUT, _fetch, opponent_color
 from whitecaps_bot.club_colours import team_colours
-from whitecaps_bot.lineup import WHITECAPS as WHITECAPS_LINEUP, palette_for
+from whitecaps_bot.lineup import WHITECAPS as WHITECAPS_LINEUP
 
 PST = ZoneInfo("America/Vancouver")
 logger = logging.getLogger("whitecaps_bot.tracker")
@@ -479,7 +479,7 @@ class MatchTracker:
             r, g, b = opponent_color(primary, alternate)
             colour = max(1, (r << 16) | (g << 8) | b)
             short = _SHORT_NAMES.get(theirs.team_name, theirs.team_name)
-            entries.append((theirs, "lineup-opponent.png", f"{short} XI", colour, palette_for((r, g, b), alternate)))
+            entries.append((theirs, "lineup-opponent.png", f"{short} XI", colour, posters.lineup_club_palette(primary, alternate)))
 
         embeds, files = [], []
         for lineup, filename, title, colour, palette in entries:
