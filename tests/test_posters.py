@@ -54,6 +54,20 @@ def test_each_artwork_is_a_real_offline_png():
         image.verify()
 
 
+
+def test_stadium_background_covers_the_card_without_changing_plain_canvases(tmp_path, monkeypatch):
+    # A solid landscape test asset makes any letterboxing show up as plain navy.
+    Image.new("L", (160, 70), 255).save(tmp_path / "bc-place-lines.png")
+    monkeypatch.setattr(posters, "ASSETS", tmp_path)
+
+    size = (108, 135)
+    with_stadium, _ = posters._canvas(size, stadium=True)
+    plain, _ = posters._canvas(size)
+    for point in ((0, 11), (107, 11), (54, 67), (0, 134), (107, 134)):
+        assert with_stadium.getpixel(point) != plain.getpixel(point)
+    assert with_stadium.getpixel((0, 0)) == plain.getpixel((0, 0))
+
+
 def test_later_scorer_replaces_fallback_not_a_second_post():
     async def replay():
         bot, thread = _recording_bot()
