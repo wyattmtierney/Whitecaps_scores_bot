@@ -13,7 +13,7 @@ import discord
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from whitecaps_bot.apifootball import MatchState, TeamLineup
-from whitecaps_bot.lineup import arrange, display_names
+from whitecaps_bot.lineup import Palette, WHITECAPS, arrange, display_names
 from whitecaps_bot.club_colours import team_colours
 
 ASSETS = Path(__file__).parent / "assets"
@@ -202,15 +202,39 @@ def full_time(match: MatchState, verdict: str, sample: bool = False) -> bytes:
     return _png(im)
 
 
-def starting_xi(lineup: TeamLineup) -> bytes:
+def _lineup_luminance(rgb: tuple[int, int, int]) -> float:
+    def linear(channel: int) -> float:
+        srgb = channel / 255
+        return srgb / 12.92 if srgb <= .04045 else ((srgb + .055) / 1.055) ** 2.4
+    return sum(coef * linear(channel) for coef, channel in zip((.2126, .7152, .0722), rgb))
+
+
+def _lineup_number_colour(rgb: tuple[int, int, int]) -> str:
+    luminance = _lineup_luminance(rgb)
+    return "#ffffff" if 1.05 / (luminance + .05) >= (luminance + .05) / .05 else "#000000"
+
+
+def _lineup_text_accent(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
+    # Brighten the hue only where it carries text, not on the official club strip.
+    background = _lineup_luminance((17, 23, 43))
+    while (_lineup_luminance(rgb) + .05) / (background + .05) < 4.5:
+        rgb = tuple((3 * channel + 255) // 4 for channel in rgb)
+    return rgb
+
+
+def starting_xi(lineup: TeamLineup, palette: Palette = WHITECAPS) -> bytes:
     im, d = _canvas((1080, 1350))
-    _text(d, (64, 84), lineup.team_name.upper(), 35, 952, MONO, SKY)
+    accent = _lineup_text_accent(palette.accent if palette is WHITECAPS else palette.ring)
+    number = _lineup_number_colour(palette.disc)
+    _duo(d, 0, 0, 1080, 18, palette.bar)
+    _text(d, (64, 84), lineup.team_name.upper(), 35, 952, MONO, accent)
+    d.line((64, 240, 1016, 240), fill=accent, width=3)
     _text(d, (64, 181), "Starting XI", 121, 952, DISPLAY)
     formation = lineup.formation.strip()
     parts = formation.split("-")
     valid = all(p.isascii() and p.isdigit() and 0 < int(p) <= 10 for p in parts)
     if valid and sum(map(int, parts)) == 10 and len(parts) > 1:
-        _text(d, (1016, 266), formation, 34, 220, MONO, SKY, "rm")
+        _text(d, (1016, 273), formation, 34, 220, MONO, accent, "rm")
         d.rectangle((64, 325, 1016, 1197), outline=RULE, width=3)
         d.line((64, 761, 1016, 761), fill=RULE, width=3)
         d.ellipse((475, 696, 605, 826), outline=RULE, width=3)
@@ -225,17 +249,17 @@ def starting_xi(lineup: TeamLineup) -> bytes:
             cell = 952 / len(row)
             for col, player in enumerate(row):
                 x = 64 + (col + .5) * cell
-                d.ellipse((x-28, y-28, x+28, y+28), fill=SKY)
-                _text(d, (x, y), player.jersey or "?", 32, 48, SANS, NAVY, "mm")
+                d.ellipse((x-30, y-30, x+30, y+30), fill=palette.disc, outline=palette.ring, width=5)
+                _text(d, (x, y), player.jersey or "?", 32, 48, SANS, number, "mm")
                 label = names.get(player.name) or player.name
                 half_label = min(cell/2-4, d.textlength(label, font=_font(SANS, 38))/2+8)
                 d.rounded_rectangle((x-half_label, y+35, x+half_label, y+79), radius=6, fill=NAVY)
                 _text(d, (x, y+57), label, 38, cell-18, SANS, CREAM, "mm")
     else:
-        _text(d, (64, 275), "FORMATION NOT AVAILABLE", 28, 952, MONO, SKY)
+        _text(d, (64, 275), "FORMATION NOT AVAILABLE", 28, 952, MONO, accent)
         for index, player in enumerate(lineup.starters):
             y = 350 + index * 81
-            _text(d, (64, y), player.jersey or "?", 38, 70, MONO, SKY)
+            _text(d, (64, y), player.jersey or "?", 38, 70, MONO, accent)
             _text(d, (152, y), player.name, 43, 864)
             d.line((64, y+34, 1016, y+34), fill=RULE, width=2)
     _footer(im, d)

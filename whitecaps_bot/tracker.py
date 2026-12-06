@@ -22,6 +22,7 @@ from whitecaps_bot.apifootball import (
 from whitecaps_bot.posters import render_banner
 from whitecaps_bot.banner import LOGO_TIMEOUT, _fetch, opponent_color
 from whitecaps_bot.club_colours import team_colours
+from whitecaps_bot.lineup import WHITECAPS as WHITECAPS_LINEUP, palette_for
 
 PST = ZoneInfo("America/Vancouver")
 logger = logging.getLogger("whitecaps_bot.tracker")
@@ -468,7 +469,7 @@ class MatchTracker:
         def player_label(player):
             return f"{player.name} ({player.jersey})" if player.jersey else player.name
 
-        entries = [(ours, "lineup-whitecaps.png", LINEUP_TITLE, WHITECAPS_BLUE)]
+        entries = [(ours, "lineup-whitecaps.png", LINEUP_TITLE, WHITECAPS_BLUE, WHITECAPS_LINEUP)]
         if theirs is not None:
             wc_home = _is_whitecaps(match.home_name)
             primary, alternate = team_colours(
@@ -478,10 +479,10 @@ class MatchTracker:
             r, g, b = opponent_color(primary, alternate)
             colour = max(1, (r << 16) | (g << 8) | b)
             short = _SHORT_NAMES.get(theirs.team_name, theirs.team_name)
-            entries.append((theirs, "lineup-opponent.png", f"{short} XI", colour))
+            entries.append((theirs, "lineup-opponent.png", f"{short} XI", colour, palette_for((r, g, b), alternate)))
 
         embeds, files = [], []
-        for lineup, filename, title, colour in entries:
+        for lineup, filename, title, colour, palette in entries:
             lines = [f"**Formation** {lineup.formation}"] if lineup.formation else []
             lines.extend(("**Starters**", ", ".join(map(player_label, lineup.starters))))
             if lineup.bench:
@@ -490,7 +491,7 @@ class MatchTracker:
                 title=title, description="\n".join(lines), color=colour,
             ))
             file = posters.attachment(posters.starting_xi, filename,
-                                      f"Starting XI poster for {lineup.team_name}.", lineup)
+                                      f"Starting XI poster for {lineup.team_name}.", lineup, palette)
             if file:
                 embed.set_image(url=f"attachment://{filename}")
                 files.append(file)
