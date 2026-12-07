@@ -11,8 +11,9 @@ A Discord bot built for **Vancouver Whitecaps FC** fans. Get live match updates,
 | `/status` | Show the current or next Whitecaps match |
 | `/upcoming` | Show the next 5 upcoming Whitecaps matches |
 | `/standings` | Show the MLS league table |
+| `/preview` | Post sample match updates and a poll in the current channel |
 
-All commands are **slash commands** (`/standings`). They also work by mentioning the bot (`@Whitecaps Bot standings`). `/live` and `/stop` are limited to members with Manage Server.
+All commands are **slash commands** (`/standings`). They also work by mentioning the bot (`@Whitecaps Bot standings`). `/live`, `/stop`, and `/preview` are limited to members with Manage Server.
 
 ### Live match notifications
 
@@ -26,7 +27,12 @@ When live tracking is active, the bot automatically posts:
 
 ### Match-day threads
 
-The bot auto-creates a match-day thread in your configured forum channel **24 hours before kickoff**. All live updates are posted inside the thread to keep your server organized.
+With live tracking active and a forum channel configured, the bot can create a match-day thread once a scheduled fixture is within **12 hours of kickoff**. The thread is created when the bot next detects the eligible fixture, not at a guaranteed exact time. Live updates go into the thread when one is available.
+
+### Checking match-day posts
+
+- Use `/status` to see which fixture the bot currently sees. It does not confirm a thread was created; check the configured forum for that.
+- Run `/preview` in a staff or test channel. It posts a banner, a poll, and sample match updates into the channel where you run it. It uses the next fixture when available, otherwise a sample fixture. The posts are not live match updates.
 
 ## Data sources
 
