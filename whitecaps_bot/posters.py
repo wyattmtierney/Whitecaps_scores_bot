@@ -315,9 +315,21 @@ def _trophy(im, cx, cy, height):
 @lru_cache(maxsize=16)
 def _trophy_photo(height):
     try:
-        with Image.open(ASSETS / "mls-cup-trophy.png") as source:
-            photo = source.convert("RGBA")
-    except OSError:
+        png = ASSETS / "mls-cup-trophy.png"
+        if png.exists():
+            with Image.open(png) as source:
+                photo = source.convert("RGBA")
+        else:
+            # Shipped base64-encoded: the GitHub connector used to land
+            # this change cannot push binary files. Drop a real PNG at
+            # the path above and it takes over automatically.
+            import base64
+            import io
+
+            raw = base64.b64decode((ASSETS / "mls-cup-trophy.png.b64").read_text())
+            with Image.open(io.BytesIO(raw)) as source:
+                photo = source.convert("RGBA")
+    except (OSError, ValueError):
         return None
     width = max(1, round(photo.width * height / photo.height))
     return photo.resize((width, height), Image.Resampling.LANCZOS)
