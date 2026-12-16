@@ -131,7 +131,8 @@ def _duo(d, x, y, width, height, colours):
     d.rectangle((mid, y, x + width - 1, y + height - 1), fill=colours[1])
 
 
-GOLD = "#f3c773"
+ICE = "#f1faff"
+CHAMPIONS_LABEL = "Whitecaps • MLS Cup Champions"
 BLOCK = "Anton-Regular.ttf"
 
 
@@ -139,29 +140,34 @@ BLOCK = "Anton-Regular.ttf"
 def _plate(size, cup):
     """Cache only the static print layers. Each post draws on its own copy."""
     w, h = size
-    base = Image.new("RGB", size, "#0c1327" if cup else NAVY)
+    if cup:
+        with Image.open(ASSETS / "cup-terrace.jpg") as art:
+            base = ImageOps.fit(art.convert("RGB"), size, method=Image.Resampling.LANCZOS)
+        # Leave the roof and scarves bright around the live data.
+        shade = Image.new("L", (1, h))
+        shade.putdata([int(180 * max(0, min(1, (y-730)/180, (1100-y)/95)))
+                       if y < 1180 else min(240, (y-1180)*2) for y in range(h)])
+        base.paste("#061629", (0, 0, w, h), shade.resize(size))
+        return base
+    base = Image.new("RGB", size, NAVY)
     with Image.open(ASSETS / "bc-place-lines.png") as source:
         mask = ImageOps.fit(source.convert("L"), size, method=Image.Resampling.LANCZOS)
     # Keep the roof and terraces bright, with a quieter band behind the score.
     strength = Image.new("L", (1, h))
     strength.putdata([int(32 + 53 * (2*y/h-1)**2) for y in range(h)])
     mask = ImageChops.multiply(mask, strength.resize(size))
-    base.paste(GOLD if cup else SKY, (0, 0, w, h), mask)
+    base.paste(SKY, (0, 0, w, h), mask)
     d = ImageDraw.Draw(base)
-    colour = GOLD if cup else SKY
+    colour = SKY
     for x in range(0, w, 24):
         top = 0 if x % 48 else 12
         d.rectangle((x, top, x+23, top+11), fill=colour)
-    if cup:
-        for n in (34, 42):
-            d.line((n, 24, n, h-1), fill="#967644", width=2)
-            d.line((w-n, 24, w-n, h-1), fill="#967644", width=2)
     return base
 
 
 def _sheet(size, cup):
     im = _plate(size, cup).copy()
-    return im, ImageDraw.Draw(im), GOLD if cup else SKY
+    return im, ImageDraw.Draw(im), SKY
 
 
 def _title(im, box, value, cup):
@@ -169,29 +175,51 @@ def _title(im, box, value, cup):
     mask = Image.new("L", (w, h))
     _ink(ImageDraw.Draw(mask), (0, 0, w, h), value, face=DISPLAY, align="center", colour=255)
     im.paste("#030818", (x+4, y+7, x+w+4, y+h+7), mask)
-    if cup:
-        foil = Image.new("RGB", (1, 7))
-        foil.putdata([(255,238,188), (248,203,121), (255,247,215), (255,231,168),
-                      (205,145,65), (249,208,125), (255,238,185)])
-        im.paste(foil.resize((w,h)), (x,y), mask)
+    im.paste(ICE if cup else CREAM, (x, y, x+w, y+h), mask)
+
+
+def _cup_sheet():
+    im, d, _ = _sheet((1080, 1350), True)
+    d.ellipse((444, 55, 636, 247), fill=NAVY)
+    _mark(im, 450, 61, 180)
+    _text(d, (540, 1298), "VANCOUVER SOUTHSIDERS", 35, 900, MONO, ICE, "mm")
+    return im, d
+
+
+def _cup_matchday(opponent, home, stamp, venue):
+    im, d = _cup_sheet()
+    _title(im, (150, 343, 780, 104), "Match Day", True)
+    _ink(d, (54, 456, 972, 244), "MLS CUP FINAL", face=BLOCK, align="center", colour=ICE)
+    _cup_teams(d, opponent, 750)
+    _text(d, (540, 784), "VS" if home else "AT", 42, 90, MONO, SKY, "mm")
+    _ink(d, (110, 859, 860, 47), stamp, face=MONO, align="center", colour=ICE)
+    _ink(d, (110, 932, 860, 39), venue.upper(), face=MONO, align="center", colour=SKY)
+    return _png(im)
+
+
+def _cup_teams(d, opponent, y):
+    for x, name in [(60, "Whitecaps"), (600, opponent)]:
+        _ink(d, (x, y, 420, 64), name.upper(), face=BLOCK, align="center", colour=ICE)
+
+
+def _cup_score(match, opponent, title, phase, detail, scores, caption):
+    im, d = _cup_sheet()
+    champions = detail == CHAMPIONS_LABEL
+    _text(d, (540, 351), f"MLS CUP FINAL   /   {phase}", 42, 936, MONO, SKY, "mm")
+    _title(im, (54, 402, 972, 145), "Champions" if champions else title, True)
+    if None in scores:
+        label = "Score unavailable" if match.state == "post" else "Score updating"
+        _text(d, (540, 683), label, 88, 914, anchor="mm")
     else:
-        im.paste(CREAM, (x,y,x+w,y+h), mask)
-
-
-def _laurels(d, cx, cy):
-    """Two engraved sprigs around the Cup score separator."""
-    for side in (-1, 1):
-        def point(x, y):
-            return cx + side*x, cy + y
-
-        stem = [(9, 92), (35, 78), (58, 55), (72, 27), (77, -5), (73, -36), (60, -65)]
-        d.line([point(x, y) for x, y in stem], fill=GOLD, width=3)
-        for (x, y), (a, b) in zip(stem, stem[1:]):
-            u, v = a-x, b-y
-            for sign in (-1, 1):
-                dx, dy = u - sign*v*.62, v + sign*u*.62
-                d.polygon([point(x, y), point(x+dx*.5-dy*.15, y+dy*.5+dx*.15),
-                           point(x+dx, y+dy), point(x+dx*.5+dy*.15, y+dy*.5-dx*.15)], fill=GOLD)
+        for x, value in zip((60, 600), scores):
+            _ink(d, (x, 578, 420, 220), str(value), face=BLOCK, align="center", colour=ICE)
+        d.rectangle((489, 677, 591, 696), fill=SKY)
+    _cup_teams(d, opponent, 823)
+    lines = [v for v in ("" if champions else detail, caption) if v]
+    for i, line in enumerate(lines):
+        _ink(d, (92, 924 + i*65, 896, 48 if i == 0 else 35), line.upper(),
+             face=BLOCK if i == 0 else MONO, align="center", colour=ICE)
+    return _png(im)
 
 
 def _edition(match, cup):
@@ -200,8 +228,14 @@ def _edition(match, cup):
 
 def matchday(match: MatchState) -> bytes:
     cup = is_mls_cup(match)
-    im, d, accent = _sheet((1280, 720), cup)
     home, opponent, colours = _art_teams(match)
+    stamp = "KICKOFF TBD"
+    if match.starts_at:
+        local = match.starts_at.astimezone(PT)
+        stamp = f"{local:%a %b} {local.day}   /   {local.strftime('%I:%M %p').lstrip('0')} PT".upper()
+    if cup:
+        return _cup_matchday(opponent, home, stamp, match.venue)
+    im, d, accent = _sheet((1280, 720), cup)
     _mark(im, 78, 61, 80)
     _text(d, (180, 101), "VANCOUVER SOUTHSIDERS", 32, 496, MONO)
     _text(d, (1200, 101), _edition(match, cup), 38, 525, MONO, accent, "rm")
@@ -209,13 +243,7 @@ def matchday(match: MatchState) -> bytes:
     for x, team, pair in [(80, "Whitecaps", (SKY, CREAM)), (750, opponent, colours)]:
         _ink(d, (x, 415, 450, 78), team.upper(), face=BLOCK, align="center")
         _duo(d, x, 520, 450, 14, pair)
-    if cup:
-        _laurels(d, 640, 457)
     _text(d, (640, 457), "VS" if home else "AT", 48, 110, MONO, accent, "mm")
-    stamp = "KICKOFF TBD"
-    if match.starts_at:
-        local = match.starts_at.astimezone(PT)
-        stamp = f"{local:%a %b} {local.day}   /   {local.strftime('%I:%M %p').lstrip('0')} PT".upper()
     _text(d, (640, 615), "   /   ".join(filter(None, (stamp, match.venue.upper()))),
           44, 1110, MONO, CREAM, "mm")
     return _png(im)
@@ -230,7 +258,7 @@ def full_time(match: MatchState, verdict: str, sample: bool = False) -> bytes:
                   else (match.home_goals, match.away_goals))
         home, _, _ = _art_teams(match)
         if None not in result and result[0] != result[1] and (result[0] > result[1]) == home:
-            label = "Whitecaps • MLS Cup Champions"
+            label = CHAMPIONS_LABEL
     return score_card(match, "Full Time", label, (match.home_goals, match.away_goals))
 
 
@@ -279,6 +307,9 @@ def lineup_club_palette(primary: str, secondary: str) -> Palette:
 def starting_xi(lineup: TeamLineup, palette: Palette = WHITECAPS, match: MatchState | None = None) -> bytes:
     cup = is_mls_cup(match)
     im, d, _ = _sheet((1080, 1350), cup)
+    if cup:
+        im = Image.blend(im, Image.new("RGB", im.size, NAVY), .69)
+        d = ImageDraw.Draw(im)
     accent = _lineup_text_accent(palette.accent)
     number = _lineup_number_colour(palette.disc)
     _duo(d, 0, 0, 1080, 24, palette.bar)
@@ -286,7 +317,7 @@ def starting_xi(lineup: TeamLineup, palette: Palette = WHITECAPS, match: MatchSt
     d.line((64, 240, 1016, 240), fill=accent, width=3)
     _title(im, (64, 127, 515, 100), "Starting XI", cup)
     if cup:
-        _text(d, (1016, 178), "MLS CUP FINAL", 41, 410, MONO, GOLD, "rm")
+        _text(d, (1016, 178), "MLS CUP FINAL", 41, 410, MONO, ICE, "rm")
     formation = lineup.formation.strip()
     parts = formation.split("-")
     valid = all(p.isascii() and p.isdigit() and 0 < int(p) <= 10 for p in parts)
@@ -333,7 +364,6 @@ def knockout_phase(match):
 
 def score_card(match: MatchState, title: str, detail: str, score, minute=None, note="") -> bytes:
     cup = is_mls_cup(match)
-    im, d, accent = _sheet((1080, 1350), cup)
     home, opponent, colours = _art_teams(match)
     phase = "RESULT" if match.state == "post" else "LIVE"
     knockout = knockout_phase(match)
@@ -341,35 +371,34 @@ def score_card(match: MatchState, title: str, detail: str, score, minute=None, n
         phase = knockout.upper()
     if minute is not None and not match.has_shootout:
         phase += f"  /  {minute}′"
+    if not detail and title in {"Kickoff", "Half Time", "Score Update", "Extra Time", "Penalties"}:
+        detail = match.venue
+    scores = score if score is not None else (None, None)
+    if not home:
+        scores = scores[::-1]
+    pens = (match.home_shootout, match.away_shootout)
+    if None not in pens:
+        left, right = pens if home else pens[::-1]
+        note = f"PENALTIES  {left}–{right}"
+    caption = note or ("" if detail == match.venue else match.venue.upper())
+    if cup:
+        return _cup_score(match, opponent, title, phase, detail, scores, caption)
+    im, d, accent = _sheet((1080, 1350), cup)
     _text(d, (80, 98), _edition(match, cup), 39, 510, MONO, accent)
     _text(d, (1000, 98), phase, 39, 392, MONO, accent, "rm")
     d.line((80, 153, 1000, 153), fill=accent, width=3)
     _title(im, (76, 190, 928, 200), title, cup)
-    if not detail and title in {"Kickoff", "Half Time", "Score Update", "Extra Time", "Penalties"}:
-        detail = match.venue
     _ink(d, (78, 433, 924, 66), detail.upper(), face=BLOCK, align="center", colour=accent)
-    scores = score if score is not None else (None, None)
-    if not home:
-        scores = scores[::-1]
     if None in scores:
         label = "Score unavailable" if match.state == "post" else "Score updating"
         _text(d, (540, 705), label, 88, 914, anchor="mm")
     else:
         for x, value in zip((80, 590), scores):
             _ink(d, (x, 547, 410, 315), str(value), face=BLOCK, align="center")
-        if cup and max(scores) < 10:
-            _laurels(d, 540, 704)
-            d.rectangle((502, 694, 578, 714), fill=accent)
-        else:
-            d.rectangle((486, 692, 594, 716), fill=accent)
+        d.rectangle((486, 692, 594, 716), fill=accent)
     for x, team, pair in [(80, "Whitecaps", (SKY, CREAM)), (590, opponent, colours)]:
         _ink(d, (x, 910, 410, 55), team.upper(), face=BLOCK, align="center")
         _duo(d, x, 997, 410, 16, pair)
-    pens = (match.home_shootout, match.away_shootout)
-    if None not in pens:
-        left, right = pens if home else pens[::-1]
-        note = f"PENALTIES  {left}–{right}"
-    caption = note or ("" if detail == match.venue else match.venue.upper())
     _ink(d, (80, 1080, 920, 43), caption, face=MONO, align="center", colour=accent)
     _footer(im, d)
     return _png(im)

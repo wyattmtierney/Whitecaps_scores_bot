@@ -75,3 +75,13 @@ def test_summary_can_supply_missing_round():
     payload["header"]["competitions"][0]["round"] = {"displayName": "Final"}
     update = EspnClient.live_update_from_summary(payload, str(FID))
     assert is_mls_cup(replace(_match((0, 0)), **update))
+
+
+def test_cup_matchday_keeps_roof_and_terrace_in_portrait():
+    import io
+    from PIL import Image
+
+    match = replace(_match((0, 0)), headline="MLS Cup Final")
+    with Image.open(io.BytesIO(posters.matchday(match))) as poster:
+        assert poster.size == (1080, 1350)
+        poster.verify()
