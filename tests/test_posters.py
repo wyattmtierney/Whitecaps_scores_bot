@@ -198,11 +198,11 @@ def test_approved_layout_is_whitecaps_first_even_on_the_road():
     with patch.object(posters, "_ink", wraps=posters._ink) as ink:
         posters.full_time(m, "Whitecaps win 2–1")
         calls = {tuple(call.args[1]): call.args[2] for call in ink.call_args_list}
-    assert calls[(105, 439, 362, 319)] == "2"
-    assert calls[(613, 439, 362, 319)] == "1"
-    assert calls[(84, 794, 409, 51)] == "Whitecaps"
-    assert calls[(587, 794, 409, 51)] == HOME
-    assert calls[(90, 1018, 900, 23)] == " ".join("AMERICA FIRST FIELD")
+    assert calls[(80, 547, 410, 315)] == "2"
+    assert calls[(590, 547, 410, 315)] == "1"
+    assert calls[(80, 910, 410, 55)] == "WHITECAPS"
+    assert calls[(590, 910, 410, 55)] == HOME.upper()
+    assert calls[(80, 1080, 920, 43)] == "AMERICA FIRST FIELD"
 
 
 def test_approved_result_can_show_separate_whitecaps_first_shootout():
@@ -212,6 +212,6 @@ def test_approved_result_can_show_separate_whitecaps_first_shootout():
     with patch.object(posters, "_ink", wraps=posters._ink) as ink:
         posters.full_time(m, "Whitecaps win on penalties")
         calls = {tuple(call.args[1]): call.args[2] for call in ink.call_args_list}
-    assert calls[(105, 439, 362, 319)] == "1"
-    assert calls[(613, 439, 362, 319)] == "1"
-    assert calls[(90, 1062, 900, 24)] == "PENALTIES  4–3"
+    assert calls[(80, 547, 410, 315)] == "1"
+    assert calls[(590, 547, 410, 315)] == "1"
+    assert calls[(80, 1080, 920, 43)] == "PENALTIES  4–3"

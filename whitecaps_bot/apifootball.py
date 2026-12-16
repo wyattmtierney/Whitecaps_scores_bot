@@ -103,6 +103,10 @@ class MatchState:
     home_shootout: int | None = None
     away_shootout: int | None = None
 
+    competition: str = ""
+    stage: str = ""
+    round_notes: tuple[str, ...] = ()
+
     @property
     def has_shootout(self) -> bool:
         detail = self.long_status.lower()
@@ -295,6 +299,9 @@ class ApiFootballClient:
 
         return MatchState(
             fixture_id=fixture.get("id"),
+            competition=str((item.get("league") or {}).get("name") or ""),
+            stage=str((item.get("league") or {}).get("round") or ""),
+            venue=str((fixture.get("venue") or {}).get("name") or ""),
             home_name=teams.get("home", {}).get("name", "Home"),
             away_name=teams.get("away", {}).get("name", "Away"),
             home_goals=goals.get("home"),

@@ -27,6 +27,7 @@ from whitecaps_bot.logging_setup import configure_logging
 from whitecaps_bot.provider import ScoreProvider
 from whitecaps_bot import posters
 from whitecaps_bot.posters import render_banner
+from whitecaps_bot.competition import retain_cup_context
 from whitecaps_bot.tracker import LINEUP_TITLE, MatchTracker, _banner_file, _team_side, compute_poll_delay
 
 
@@ -365,10 +366,12 @@ class WhitecapsBot(commands.Bot):
         lineups_msg = await asyncio.to_thread(t.build_lineup_message, sample_lineups(match), match)
         if lineups_msg:
             await channel.send(embeds=lineups_msg[0], files=lineups_msg[1])
-        await channel.send(embed=t.build_kickoff_embed(at(0, 0, 0)))
+        status_match = at(0, 0, 0)
+        await self._send_status(channel, status_match, "Kickoff", t.build_kickoff_embed(status_match))
         await self._send_goal(channel, ev("goal", 23, True, "Brian White", "Ryan Gauld"), at(23, 1, 0), score(1, 0))
         await channel.send(embed=t.build_key_event_embed(ev("yellow_card", 31, False, "Sample Player"), at(31, 1, 0)))
-        await channel.send(embed=t.build_halftime_embed(at(45, 1, 0, status="HT")))
+        status_match = at(45, 1, 0, status="HT")
+        await self._send_status(channel, status_match, "Half Time", t.build_halftime_embed(status_match))
         await self._send_goal(channel, ev("goal", 58, False, "Sample Player"), at(58, 1, 1), score(1, 1))
         await channel.send(embed=t.build_key_event_embed(
             ev("substitution", 66, True, "Jayden Nelson", "Ryan Gauld"), at(66, 1, 1)))
@@ -472,6 +475,11 @@ class WhitecapsBot(commands.Bot):
             embed.set_image(url=f"attachment://{filename}")
         return art
 
+    async def _send_status(self, destination, match, title, embed):
+        score = (match.home_goals, match.away_goals)
+        art = await self._score_art(embed, match, title, "", score, match.elapsed)
+        await destination.send(embed=embed, **({"file": art} if art else {}))
+
     async def _send_goal(self, destination, event, match, score, *, pending_message=None):
         embed = self.tracker.build_key_event_embed(event, match, score=score)
         kind = {"own_goal": "Own Goal", "penalty_goal": "Penalty Scored"}.get(event.event_type, "Goal")
@@ -572,6 +580,8 @@ class WhitecapsBot(commands.Bot):
 
     async def _update_once(self) -> None:
         match = await with_retry(lambda: self.api.get_current_or_next_whitecaps_fixture(self.settings.whitecaps_team_id))
+        if match and self.tracker.is_same_match(match):
+            match = retain_cup_context(match, getattr(self, "_last_known_match", None))
         self._last_fetched_match = match
         if not match:
             return
@@ -686,9 +696,18 @@ class WhitecapsBot(commands.Bot):
                 match.home_name, score[0], score[1], match.away_name, match.elapsed,
             )
 
-        if is_kickoff:
+        phase = posters.knockout_phase(match) if match.state == "in" else ""
+        if phase and phase not in self.tracker.posted_phases:
+            embed = self.tracker.build_live_score_embed(match)
+            embed.title = phase
+            if phase == "Penalties" and None not in (match.home_shootout, match.away_shootout):
+                embed.description += f"\nPenalties: {match.home_name} {match.home_shootout}–{match.away_shootout} {match.away_name}"
+            await self._send_status(destination, match, phase, embed)
+            self.tracker.posted_phases.add(phase)
             self.tracker.last_score_post_time = datetime.now(timezone.utc)
-            await destination.send(embed=self.tracker.build_kickoff_embed(match))
+        elif is_kickoff:
+            self.tracker.last_score_post_time = datetime.now(timezone.utc)
+            await self._send_status(destination, match, "Kickoff", self.tracker.build_kickoff_embed(match))
 
         # Replay the provider's already-fetched plays. At full time only look
         # for an outstanding scorer, not a fresh batch of historical alerts.
@@ -753,12 +772,12 @@ class WhitecapsBot(commands.Bot):
             last_post = self.tracker.last_score_post_time
             if last_post is None or (now - last_post) >= timedelta(minutes=15):
                 self.tracker.last_score_post_time = now
-                await destination.send(embed=self.tracker.build_live_score_embed(match))
+                await self._send_status(destination, match, "Score Update", self.tracker.build_live_score_embed(match))
 
         # Half-time alert
         if match.is_halftime and not self.tracker.halftime_posted:
             self.tracker.halftime_posted = True
-            await destination.send(embed=self.tracker.build_halftime_embed(match))
+            await self._send_status(destination, match, "Half Time", self.tracker.build_halftime_embed(match))
 
         # Full-time alert (only once)
         if match.state == "post" and not self.tracker.fulltime_posted:

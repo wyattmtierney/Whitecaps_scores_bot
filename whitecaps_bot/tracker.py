@@ -226,6 +226,7 @@ class MatchTracker:
         self.last_state: str | None = None
         self.last_score_post_time: datetime | None = None
         self.posted_event_keys: set[str] = set()
+        self.posted_phases: set[str] = set()
         self.halftime_posted: bool = False
         self.fulltime_posted: bool = False
         # Tracks fixture IDs that already have a forum thread (persists across resets)
@@ -491,7 +492,7 @@ class MatchTracker:
                 title=title, description="\n".join(lines), color=colour,
             ))
             file = posters.attachment(posters.starting_xi, filename,
-                                      f"Starting XI poster for {lineup.team_name}.", lineup, palette)
+                                      f"Starting XI poster for {lineup.team_name}.", lineup, palette, match)
             if file:
                 embed.set_image(url=f"attachment://{filename}")
                 files.append(file)
@@ -781,6 +782,7 @@ class MatchTracker:
         self.last_state = None
         self.last_score_post_time = None
         self.posted_event_keys.clear()
+        self.posted_phases.clear()
         self.halftime_posted = False
         self.lineup_posted = False
         self.fulltime_posted = False
