@@ -298,12 +298,29 @@ def _display(im, d, xy, value, size, width, theme, anchor="lm"):
 
 
 def _trophy(im, cx, cy, height):
-    """Gold trophy mark, drawn supersampled. Generic cup, no league marks."""
-    layer = _trophy_layer(height)
+    """The real MLS Cup (Philip F. Anschutz Trophy) cutout, gold glow behind.
+
+    Asset: assets/mls-cup-trophy.png, a transparent studio cutout sourced
+    via a Pinterest MLS Cup trophy collection (Dec 2026); swap in a
+    licensed MLS asset at the same path if one becomes available. Falls
+    back to the drawn mark if the asset is missing.
+    """
+    layer = _trophy_photo(height) or _trophy_layer(height)
     glow = Image.new("RGBA", im.size, (0, 0, 0, 0))
     glow.alpha_composite(layer, (int(cx - layer.width / 2), int(cy - layer.height / 2)))
     im.alpha_composite(glow.filter(ImageFilter.GaussianBlur(24)))
     im.alpha_composite(layer, (int(cx - layer.width / 2), int(cy - layer.height / 2)))
+
+
+@lru_cache(maxsize=16)
+def _trophy_photo(height):
+    try:
+        with Image.open(ASSETS / "mls-cup-trophy.png") as source:
+            photo = source.convert("RGBA")
+    except OSError:
+        return None
+    width = max(1, round(photo.width * height / photo.height))
+    return photo.resize((width, height), Image.Resampling.LANCZOS)
 
 
 @lru_cache(maxsize=16)
@@ -453,7 +470,7 @@ def matchday(match: MatchState, theme: Theme | None = None) -> bytes:
     _mark(im, x, 606, 62)
     _tracked(d, (x + 78, 638), "Vancouver Southsiders", 22, 3, _rgb(theme.accent_bright), width=520)
     if theme.trophy:
-        _trophy(im, 1046, 336, 344)
+        _trophy(im, 1046, 340, 400)
     return _png(im)
 
 
@@ -498,7 +515,7 @@ def score_card(match: MatchState, title: str, detail: str, score,
     if note:
         _tracked(d, (540, 1022), note, 27, 2, _rgb(CREAM), anchor="mm", width=880)
     if theme.trophy:
-        _trophy(im, 540, 1124, 104)
+        _trophy(im, 540, 1128, 140)
     _footer(im, d, theme, right="MLS Cup" if theme.is_cup else "")
     return _png(im)
 
@@ -531,7 +548,7 @@ def full_time(match: MatchState, verdict: str, sample: bool = False,
     if match.venue:
         _tracked(d, (540, y), match.venue, 25, 6, _rgb(CREAM), anchor="mm", width=800)
     if theme.trophy:
-        _trophy(im, 540, 1124, 116)
+        _trophy(im, 540, 1128, 168)
     _footer(im, d, theme, right="MLS Cup" if theme.is_cup else "")
     return _png(im)
 
