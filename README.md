@@ -86,3 +86,25 @@ The bot will auto-start live tracking on boot if `CHANNEL_ID` or `FORUM_CHANNEL_
 pip install -e .
 pytest
 ```
+
+## Visual system
+
+Match artwork is rendered procedurally with Pillow (`whitecaps_bot/posters.py`)
+in one Southsiders system — deep navy, cream blackletter, BC Place line art,
+tracked mono labels, two-tone club bars, compass roundel — with two
+treatments defined in `whitecaps_bot/design.py`:
+
+- **Standard**: Whitecaps sky accents.
+- **MLS Cup Final**: gold-foil display type, double keyline frame, trophy
+  mark, and a tissue-mosaic tile field (royal blue / white / black / gold).
+  A Whitecaps win renders as "Champions".
+
+MLS Cup detection is automatic (`design.is_mls_cup_final`), layered:
+ESPN season slug/type (`mls-cup` / 13830 — verified live for the 2026
+final, which carried no competition headline), then API-Football league
+name/round, then an exact "MLS Cup" headline. Earlier playoff rounds
+(conference semifinal/final) never trigger it. If a provider's metadata
+ever fails, set `WHITECAPS_MATCH_THEME=mls-cup` (or `standard`) to force
+a treatment. Post types covered: matchday banner, kickoff, goal, half
+time, extra time, penalties, full time, and Starting XI. Use `/preview`
+in Discord to see the full set for the current fixture.
