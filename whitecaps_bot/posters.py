@@ -336,6 +336,37 @@ def _trophy_photo(height):
 
 
 @lru_cache(maxsize=16)
+def _lockup_photo(width):
+    """Official MLS Cup lockup (trophy mark + wordmark), extracted from
+    the league match graphic Wyatt supplied Dec 2026. Same .b64 shipping
+    as the trophy; a real PNG at mls-cup-lockup.png takes over."""
+    try:
+        png = ASSETS / "mls-cup-lockup.png"
+        if png.exists():
+            with Image.open(png) as source:
+                photo = source.convert("RGBA")
+        else:
+            import base64
+            import io
+
+            raw = base64.b64decode((ASSETS / "mls-cup-lockup.png.b64").read_text())
+            with Image.open(io.BytesIO(raw)) as source:
+                photo = source.convert("RGBA")
+    except (OSError, ValueError):
+        return None
+    height = max(1, round(photo.height * width / photo.width))
+    return photo.resize((width, height), Image.Resampling.LANCZOS)
+
+
+def _lockup(im, cx, cy, width):
+    layer = _lockup_photo(width)
+    if layer is None:
+        return False
+    im.alpha_composite(layer, (round(cx - layer.width / 2), round(cy - layer.height / 2)))
+    return True
+
+
+@lru_cache(maxsize=16)
 def _trophy_layer(height):
     s = 3
     w, h = int(height * 0.92 * s), int(height * s)
@@ -482,7 +513,8 @@ def matchday(match: MatchState, theme: Theme | None = None) -> bytes:
     _mark(im, x, 606, 62)
     _tracked(d, (x + 78, 638), "Vancouver Southsiders", 22, 3, _rgb(theme.accent_bright), width=520)
     if theme.trophy:
-        _trophy(im, 1046, 340, 400)
+        _lockup(im, 1032, 92, 296)
+        _trophy(im, 1046, 368, 376)
     return _png(im)
 
 
@@ -509,7 +541,8 @@ def score_card(match: MatchState, title: str, detail: str, score,
     x = 72
     label = competition_label(match)
     kicker = label if label else ("Live" if match.state == "in" else "Matchday")
-    _tracked(d, (x + 2, 104), kicker, 27, 7, _rgb(theme.accent_bright), width=640)
+    if not (theme.is_cup and _lockup(im, x + 148, 104, 292)):
+        _tracked(d, (x + 2, 104), kicker, 27, 7, _rgb(theme.accent_bright), width=640)
     if minute is not None:
         _pill(d, 930, 104, f"{minute}'", theme)
     _display(im, d, (x, 238), title, 168, 936, theme)
@@ -544,7 +577,8 @@ def full_time(match: MatchState, verdict: str, sample: bool = False,
     wc_won = label.lower().startswith("whitecaps win")
     champions = theme.is_cup and wc_won and not sample
     title = "Champions" if champions else "Full Time"
-    _kicker(d, 540, 104, match, theme, "Match Result", 700, anchor="mm")
+    if not (theme.is_cup and _lockup(im, 540, 104, 292)):
+        _kicker(d, 540, 104, match, theme, "Match Result", 700, anchor="mm")
     _display(im, d, (540, 242), title, 196, 940, theme, anchor="mm")
     d = ImageDraw.Draw(im)
     verdict_text = "SAMPLE RESULT" if sample else (
@@ -625,7 +659,7 @@ def starting_xi(lineup: TeamLineup, palette: Palette = WHITECAPS,
         d.rectangle((0, 0, mid - 1, 17), fill=tuple(palette.bar[0]) + (255,))
         d.rectangle((mid, 0, 1079, 17), fill=tuple(palette.bar[1]) + (255,))
     _tracked(d, (66, 118), lineup.team_name, 30, 5, accent, width=700)
-    if theme.is_cup:
+    if theme.is_cup and not _lockup(im, 906, 118, 216):
         _tracked(d, (1014, 118), "MLS Cup Final", 26, 4, _rgb(GOLD_LIGHT), anchor="rm", width=340)
     _display(im, d, (64, 208), "Starting XI", 138, 952, theme)
     d = ImageDraw.Draw(im)
