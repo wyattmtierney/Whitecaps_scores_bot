@@ -365,10 +365,10 @@ class WhitecapsBot(commands.Bot):
         lineups_msg = await asyncio.to_thread(t.build_lineup_message, sample_lineups(match), match)
         if lineups_msg:
             await channel.send(embeds=lineups_msg[0], files=lineups_msg[1])
-        await channel.send(embed=t.build_kickoff_embed(at(0, 0, 0)))
+        await self._send_status(channel, at(0, 0, 0), t.build_kickoff_embed(at(0, 0, 0)), "Kickoff", "We are underway")
         await self._send_goal(channel, ev("goal", 23, True, "Brian White", "Ryan Gauld"), at(23, 1, 0), score(1, 0))
         await channel.send(embed=t.build_key_event_embed(ev("yellow_card", 31, False, "Sample Player"), at(31, 1, 0)))
-        await channel.send(embed=t.build_halftime_embed(at(45, 1, 0, status="HT")))
+        await self._send_status(channel, at(45, 1, 0, status="HT"), t.build_halftime_embed(at(45, 1, 0, status="HT")), "Half Time", "Whitecaps lead")
         await self._send_goal(channel, ev("goal", 58, False, "Sample Player"), at(58, 1, 1), score(1, 1))
         await channel.send(embed=t.build_key_event_embed(
             ev("substitution", 66, True, "Jayden Nelson", "Ryan Gauld"), at(66, 1, 1)))
@@ -471,6 +471,12 @@ class WhitecapsBot(commands.Bot):
         if art:
             embed.set_image(url=f"attachment://{filename}")
         return art
+
+    async def _send_status(self, destination, match, embed, title, detail):
+        """Kickoff / half time / extra time / penalties, with score-card art."""
+        score = (match.home_goals or 0, match.away_goals or 0)
+        art = await self._score_art(embed, match, title, detail, score, match.elapsed)
+        return await destination.send(embed=embed, **({"file": art} if art else {}))
 
     async def _send_goal(self, destination, event, match, score, *, pending_message=None):
         embed = self.tracker.build_key_event_embed(event, match, score=score)
@@ -688,7 +694,8 @@ class WhitecapsBot(commands.Bot):
 
         if is_kickoff:
             self.tracker.last_score_post_time = datetime.now(timezone.utc)
-            await destination.send(embed=self.tracker.build_kickoff_embed(match))
+            await self._send_status(destination, match, self.tracker.build_kickoff_embed(match),
+                                    "Kickoff", "We are underway")
 
         # Replay the provider's already-fetched plays. At full time only look
         # for an outstanding scorer, not a fresh batch of historical alerts.
@@ -758,7 +765,27 @@ class WhitecapsBot(commands.Bot):
         # Half-time alert
         if match.is_halftime and not self.tracker.halftime_posted:
             self.tracker.halftime_posted = True
-            await destination.send(embed=self.tracker.build_halftime_embed(match))
+            wc_opp = self.tracker._wc_perspective(match, score)
+            detail = self.tracker._state_phrase(wc_opp) if wc_opp else ""
+            await self._send_status(destination, match, self.tracker.build_halftime_embed(match),
+                                    "Half Time", detail)
+
+        # Extra time / shootout: only on a live transition, never on a
+        # cold start that first sees the match already deep in extra time
+        # with no prior state (prev_state is None then, and kickoff above
+        # has already covered the "we are underway" post).
+        if (match.state == "in" and prev_state == "in" and not match.has_shootout
+                and (match.elapsed or 0) > 90 and not self.tracker.extra_time_posted):
+            self.tracker.extra_time_posted = True
+            embed = self.tracker.build_live_score_embed(match)
+            embed.title = "⏱️ Extra time"
+            await self._send_status(destination, match, embed, "Extra Time", "Still level. Thirty more minutes.")
+        if (match.state == "in" and prev_state == "in" and match.has_shootout
+                and not self.tracker.shootout_posted):
+            self.tracker.shootout_posted = True
+            embed = self.tracker.build_live_score_embed(match)
+            embed.title = "🎯 Penalties"
+            await self._send_status(destination, match, embed, "Penalties", "It comes down to this.")
 
         # Full-time alert (only once)
         if match.state == "post" and not self.tracker.fulltime_posted:

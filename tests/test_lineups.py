@@ -257,9 +257,9 @@ def test_opponent_xi_uses_its_club_palette_and_preserves_named_text():
     assert opponent.getpixel((5, 5)) == (0, 0, 0)
     assert opponent.getpixel((800, 5)) == (0, 103, 177)
     from whitecaps_bot.posters import lineup_club_palette
-    assert opponent.getpixel((540, 1077)) == lineup_club_palette("000000", "0067B1").ring
-    assert opponent.getpixel((540, 1092)) == (0, 0, 0)
-    assert whitecaps.getpixel((540, 1077)) != opponent.getpixel((540, 1077))
+    assert opponent.getpixel((540, 1107)) == lineup_club_palette("000000", "0067B1").ring
+    assert opponent.getpixel((522, 1122)) == (0, 0, 0)
+    assert whitecaps.getpixel((540, 1107)) != opponent.getpixel((540, 1107))
 
 
 def test_xi_numbers_choose_high_contrast_on_light_and_dark_team_fills():

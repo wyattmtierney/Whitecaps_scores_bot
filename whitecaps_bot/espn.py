@@ -336,6 +336,9 @@ class EspnClient:
             home_alt_color=str(home_team.get("alternateColor") or ""),
             away_alt_color=str(away_team.get("alternateColor") or ""),
             headline=self._competition_headline(comp),
+            competition_slug=str((event.get("season") or {}).get("slug") or ""),
+            competition_type=(event.get("season") or {}).get("type")
+            if isinstance((event.get("season") or {}).get("type"), int) else None,
             home_abbr=str(home_team.get("abbreviation") or ""),
             away_abbr=str(away_team.get("abbreviation") or ""),
             home_shootout=_optional_score(home.get("shootoutScore")),
