@@ -28,6 +28,7 @@ from whitecaps_bot.provider import ScoreProvider
 from whitecaps_bot import posters
 from whitecaps_bot.posters import render_banner
 from whitecaps_bot.competition import retain_cup_context
+from whitecaps_bot.design import theme_for
 from whitecaps_bot.tracker import LINEUP_TITLE, MatchTracker, _banner_file, _team_side, compute_poll_delay
 
 
@@ -476,6 +477,8 @@ class WhitecapsBot(commands.Bot):
         return art
 
     async def _send_status(self, destination, match, title, embed):
+        if not theme_for(match).is_cup:
+            return await destination.send(embed=embed)
         score = (match.home_goals, match.away_goals)
         art = await self._score_art(embed, match, title, "", score, match.elapsed)
         await destination.send(embed=embed, **({"file": art} if art else {}))
@@ -696,7 +699,7 @@ class WhitecapsBot(commands.Bot):
                 match.home_name, score[0], score[1], match.away_name, match.elapsed,
             )
 
-        phase = posters.knockout_phase(match) if match.state == "in" else ""
+        phase = posters.knockout_phase(match) if match.state == "in" and theme_for(match).is_cup else ""
         if phase and phase not in self.tracker.posted_phases:
             embed = self.tracker.build_live_score_embed(match)
             embed.title = phase

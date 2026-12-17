@@ -12,9 +12,9 @@ from whitecaps_bot.tracker import MatchTracker
 def render(directory):
     directory.mkdir(parents=True, exist_ok=True)
     for mode, opponent, stage in (("standard", "Seattle Sounders FC", "Regular Season"),
-                                  ("cup", "Inter Miami CF", "Final")):
-        match = replace(SAMPLE_MATCH, competition="MLS", stage=stage, headline="",
-                        starts_at=datetime(2030, 12, 8, 0, 30, tzinfo=timezone.utc),
+                                  ("cup", "New England Revolution", "Final")):
+        match = replace(SAMPLE_MATCH, competition_name="MLS", competition_round=stage, headline="",
+                        starts_at=datetime(2026, 12, 19, 2, 0, tzinfo=timezone.utc),
                         away_name=opponent, away_color="")
         def save(name, data):
             (directory / f"{mode}-{name}.png").write_bytes(data)

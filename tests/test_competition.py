@@ -41,7 +41,7 @@ def test_espn_notes_and_sparse_fallback():
     assert is_mls_cup(match)
     sparse = replace(match, fixture_id=2, round_notes=(), headline="")
     assert is_mls_cup(retain_cup_context(sparse, match))
-    assert not is_mls_cup(retain_cup_context(replace(sparse, stage="Conference Final"), match))
+    assert not is_mls_cup(retain_cup_context(replace(sparse, competition_round="Conference Final"), match))
 
 
 def test_knockout_replay_only_one_post_per_phase():
@@ -63,9 +63,9 @@ def test_knockout_replay_only_one_post_per_phase():
 def test_champions_only_after_confirmed_result(pens, sample, champions):
     match = replace(_match((1, 1), status="PEN"), headline="MLS Cup Final",
                     home_shootout=pens[0], away_shootout=pens[1])
-    with patch.object(posters, "score_card") as render:
+    with patch.object(posters, "_ink", wraps=posters._ink) as render:
         posters.full_time(match, MatchTracker.final_details(match)[0], sample)
-        assert ("Champions" in render.call_args.args[2]) is champions
+        assert any(c.args[2] == "MLS CUP CHAMPIONS" for c in render.call_args_list) is champions
 
 
 def test_summary_can_supply_missing_round():
@@ -77,11 +77,21 @@ def test_summary_can_supply_missing_round():
     assert is_mls_cup(replace(_match((0, 0)), **update))
 
 
-def test_cup_matchday_keeps_roof_and_terrace_in_portrait():
+def test_cup_matchday_keeps_original_banner_dimensions():
     import io
     from PIL import Image
 
     match = replace(_match((0, 0)), headline="MLS Cup Final")
     with Image.open(io.BytesIO(posters.matchday(match))) as poster:
-        assert poster.size == (1080, 1350)
+        assert poster.size == (1280, 720)
         poster.verify()
+
+
+@pytest.mark.parametrize("slug,note,expected", [
+    ("mls-cup", "", True), ("", "MLS, MLS Cup", True),
+    ("mls-cup-playoffs", "MLS, Western Conference Final", False),
+])
+def test_espn_empty_headlines(slug, note, expected):
+    from whitecaps_bot.competition import espn_context
+    data = espn_context({"season": {"slug": slug}}, {"notes": [], "altGameNote": note})
+    assert is_mls_cup(replace(_match((0, 0)), **data)) is expected

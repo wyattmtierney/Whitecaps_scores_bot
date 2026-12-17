@@ -22,6 +22,7 @@ from whitecaps_bot.apifootball import (
 from whitecaps_bot.posters import render_banner
 from whitecaps_bot.banner import LOGO_TIMEOUT, _fetch, opponent_color
 from whitecaps_bot.club_colours import team_colours
+from whitecaps_bot.design import competition_label, theme_for
 from whitecaps_bot.lineup import WHITECAPS as WHITECAPS_LINEUP
 
 PST = ZoneInfo("America/Vancouver")
@@ -102,6 +103,7 @@ DRAW_GRAY = 0x95A5A6
 YELLOW_CARD_COLOR = 0xFFCC00
 RED_CARD_COLOR = 0xFF0000
 FOOTER = "Data: ESPN"
+MLS_CUP_GOLD = 0xBFA05C
 BANNER_FILENAME = "matchday.png"
 BANNER_DESCRIPTION = "Matchday poster with a line drawing of BC Place."
 FORUM_CREST_FILENAME = "opponent-crest.png"
@@ -226,8 +228,9 @@ class MatchTracker:
         self.last_state: str | None = None
         self.last_score_post_time: datetime | None = None
         self.posted_event_keys: set[str] = set()
-        self.posted_phases: set[str] = set()
         self.halftime_posted: bool = False
+        self.posted_phases = set()
+        self.shootout_posted: bool = False
         self.fulltime_posted: bool = False
         # Tracks fixture IDs that already have a forum thread (persists across resets)
         self._threads_created_for: set[int] = set()
@@ -362,9 +365,14 @@ class MatchTracker:
         lines.append("")
         lines.append("Call it in the poll below. **#VWFC**")
 
-        embed = discord.Embed(title=title, description="\n".join(lines), color=WHITECAPS_BLUE)
-        if match.headline:
-            embed.set_author(name=match.headline)
+        theme = theme_for(match)
+        if theme.is_cup:
+            title = f"MLS Cup Final: Whitecaps {'vs' if home else 'at'} {opp_name}"
+            lines[0] = f"{lines[0]} One match for the cup."
+        embed = discord.Embed(title=title, description="\n".join(lines), color=theme.embed_colour)
+        label = competition_label(match)
+        if label:
+            embed.set_author(name=label)
         # The thumbnail is what the forum list shows next to each thread, so
         # it stays even when the banner is attached.
         if opp_logo:
@@ -492,7 +500,8 @@ class MatchTracker:
                 title=title, description="\n".join(lines), color=colour,
             ))
             file = posters.attachment(posters.starting_xi, filename,
-                                      f"Starting XI poster for {lineup.team_name}.", lineup, palette, match)
+                                      f"Starting XI poster for {lineup.team_name}.",
+                                      lineup, palette, match)
             if file:
                 embed.set_image(url=f"attachment://{filename}")
                 files.append(file)
@@ -502,10 +511,11 @@ class MatchTracker:
     @staticmethod
     def build_kickoff_embed(match: MatchState) -> discord.Embed:
         """Build the kickoff post."""
+        theme = theme_for(match)
         embed = discord.Embed(
-            title="\u25b6\ufe0f Kickoff",
+            title="\u25b6\ufe0f Kickoff" + (" — MLS Cup Final" if theme.is_cup else ""),
             description=f"{match.home_name} vs {match.away_name} is underway.",
-            color=WHITECAPS_BLUE,
+            color=theme.embed_colour,
         )
         return MatchTracker._finish(embed)
 
@@ -638,8 +648,12 @@ class MatchTracker:
             body += f"\n{penalties}"
         outcome = (match.home_shootout, match.away_shootout) if penalties else (match.home_goals, match.away_goals)
         wc_opp = MatchTracker._wc_perspective(match, outcome)
-        embed = discord.Embed(title=f"🏁 Full time. {verdict}", description=body,
-                              color=MatchTracker._state_color(wc_opp))
+        theme = theme_for(match)
+        champions = theme.is_cup and verdict.lower().startswith("whitecaps win")
+        title = ("🏆 Champions. Whitecaps win the MLS Cup" if champions
+                 else f"🏁 Full time. {verdict}")
+        colour = MLS_CUP_GOLD if champions else MatchTracker._state_color(wc_opp)
+        embed = discord.Embed(title=title, description=body, color=colour)
         return MatchTracker._finish(embed)
 
     @staticmethod
@@ -664,7 +678,7 @@ class MatchTracker:
         embed = discord.Embed(
             title=title,
             description=MatchTracker._scoreline(match),
-            color=WHITECAPS_BLUE,
+            color=theme_for(match).embed_colour,
         )
         return MatchTracker._finish(embed)
 
@@ -782,8 +796,9 @@ class MatchTracker:
         self.last_state = None
         self.last_score_post_time = None
         self.posted_event_keys.clear()
-        self.posted_phases.clear()
         self.halftime_posted = False
+        self.posted_phases.clear()
+        self.shootout_posted = False
         self.lineup_posted = False
         self.fulltime_posted = False
         self.match_thread_id = None

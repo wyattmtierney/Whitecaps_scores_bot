@@ -98,14 +98,18 @@ class MatchState:
     home_alt_color: str = ""
     away_alt_color: str = ""
     headline: str = ""
+    # Competition metadata for theme selection (see design.py): ESPN season
+    # slug/type, API-Football league name/round. The 2026 MLS Cup Final
+    # arrived with slug "mls-cup" and no headline at all.
+    round_notes: tuple[str, ...] = ()
+    competition_slug: str = ""
+    competition_type: int | None = None
+    competition_name: str = ""
+    competition_round: str = ""
     home_abbr: str = ""
     away_abbr: str = ""
     home_shootout: int | None = None
     away_shootout: int | None = None
-
-    competition: str = ""
-    stage: str = ""
-    round_notes: tuple[str, ...] = ()
 
     @property
     def has_shootout(self) -> bool:
@@ -287,6 +291,7 @@ class ApiFootballClient:
     @staticmethod
     def _to_match_state(item: dict[str, Any]) -> MatchState:
         fixture = item.get("fixture", {})
+        league = item.get("league") or {}
         teams = item.get("teams", {})
         goals = item.get("goals", {})
         status = fixture.get("status", {})
@@ -299,9 +304,6 @@ class ApiFootballClient:
 
         return MatchState(
             fixture_id=fixture.get("id"),
-            competition=str((item.get("league") or {}).get("name") or ""),
-            stage=str((item.get("league") or {}).get("round") or ""),
-            venue=str((fixture.get("venue") or {}).get("name") or ""),
             home_name=teams.get("home", {}).get("name", "Home"),
             away_name=teams.get("away", {}).get("name", "Away"),
             home_goals=goals.get("home"),
@@ -312,6 +314,10 @@ class ApiFootballClient:
             short_status=status.get("short", ""),
             long_status=status.get("long", ""),
             starts_at=starts_at,
+            venue=((fixture.get("venue") or {}).get("name") or ""),
+            competition_name=str(league.get("name") or ""),
+            competition_round=str(league.get("round") or ""),
+            headline=(str(league.get("round") or "") if any(w in str(league.get("round") or "").lower() for w in ("final", "semi", "quarter")) else ""),
         )
 
     async def get_live_whitecaps_fixture(self, team_id: int) -> MatchState | None:
