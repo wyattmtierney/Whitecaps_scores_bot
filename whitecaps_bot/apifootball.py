@@ -101,6 +101,7 @@ class MatchState:
     # Competition metadata for theme selection (see design.py): ESPN season
     # slug/type, API-Football league name/round. The 2026 MLS Cup Final
     # arrived with slug "mls-cup" and no headline at all.
+    round_notes: tuple[str, ...] = ()
     competition_slug: str = ""
     competition_type: int | None = None
     competition_name: str = ""

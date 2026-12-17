@@ -87,24 +87,12 @@ pip install -e .
 pytest
 ```
 
-## Visual system
+## Match artwork
 
-Match artwork is rendered procedurally with Pillow (`whitecaps_bot/posters.py`)
-in one Southsiders system — deep navy, cream blackletter, BC Place line art,
-tracked mono labels, two-tone club bars, compass roundel — with two
-treatments defined in `whitecaps_bot/design.py`:
+Run `python -m scripts.preview_posters /tmp/southsiders` to render examples offline. Scores and players are illustrative. Run `python -m pytest -q` for regression tests.
 
-- **Standard**: Whitecaps sky accents.
-- **MLS Cup Final**: gold-foil display type, double keyline frame, trophy
-  mark, and a tissue-mosaic tile field (royal blue / white / black / gold).
-  A Whitecaps win renders as "Champions".
+The original matchday and full-time plates, BC Place linework, fonts and Southsiders roundel remain in `whitecaps_bot/assets/`. The Cup variant in `posters.py` adds the [2026 MLS Cup artwork](https://images.mlssoccer.com/image/private/t_editorial_landscape_8_desktop_mobile_3x/f_auto/mls/y5mhcg7skzhmytqj0niw) lockup cropped to 610×184 at (1463,294). Replace `mls-cup.png` with a black-backed horizontal mark if the sponsor or identity changes. CUP_GOLD (#BFA05C) is the median of the bright gold pixels on the trophy handles in this image, not a published colour specification.
 
-MLS Cup detection is automatic (`design.is_mls_cup_final`), layered:
-ESPN season slug/type (`mls-cup` / 13830 — verified live for the 2026
-final, which carried no competition headline), then API-Football league
-name/round, then an exact "MLS Cup" headline. Earlier playoff rounds
-(conference semifinal/final) never trigger it. If a provider's metadata
-ever fails, set `WHITECAPS_MATCH_THEME=mls-cup` (or `standard`) to force
-a treatment. Post types covered: matchday banner, kickoff, goal, half
-time, extra time, penalties, full time, and Starting XI. Use `/preview`
-in Discord to see the full set for the current fixture.
+`competition.py` checks Vancouver participation plus MLS and a final round or an explicit MLS Cup label. ESPN season slug, altGameNote, round and notes and API-Football league/round are supported. Conference rounds, earlier rounds and unrelated named competitions override Cup evidence. Sparse polls retain previous evidence for the same tracked match. Cold starts with ambiguous metadata use the standard design. No dates or opponents control activation.
+
+Kickoff, half-time and periodic score graphics and extra-time and shootout announcements are Cup-only additions. Original live scores use home-first ordering. The original result poster puts Vancouver first, with penalties listed separately. Only a confirmed Whitecaps win can trigger the champions line outside sample mode.

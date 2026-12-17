@@ -4,9 +4,7 @@ One design family, two treatments:
 
 - ``standard`` — deep navy, cream blackletter, Whitecaps sky, BC Place line
   art, tracked mono labels, two-tone club bars, compass roundel.
-- ``mls_cup`` — the same family elevated for the final: gold foil accents,
-  a double keyline frame, a trophy mark, and a tissue-mosaic tile field in
-  the Southsiders' mosaic colours (royal blue, white, black, gold).
+- MLS Cup adds the official lockup and flat gold accents.
 
 Detection is automatic and layered, most reliable signal first:
 
@@ -28,6 +26,7 @@ Manual override, for the day a provider's metadata fails: set
 from __future__ import annotations
 
 import os
+from whitecaps_bot.competition import is_mls_cup
 import re
 from dataclasses import dataclass
 
@@ -37,7 +36,7 @@ NAVY_DEEP = "#0a0f22"   # vignette / frame ground
 CREAM = "#f5ead2"       # headline cream
 SKY = "#9dc2ea"         # Whitecaps light blue
 RULE = "#677e9c"        # hairlines on navy
-GOLD = "#c9a227"        # MLS Cup gold
+GOLD = "#bfa05c"        # MLS Cup gold
 GOLD_LIGHT = "#ecd27a"  # foil highlight
 GOLD_DEEP = "#8a6d14"   # foil shadow
 MOSAIC = ("#1d4fa1", "#f2f0e6", "#14161c", GOLD)  # royal / white / black / gold
@@ -69,8 +68,8 @@ STANDARD = Theme(
 )
 MLS_CUP = Theme(
     name="mls_cup", accent=GOLD, accent_bright=GOLD_LIGHT,
-    frame=True, trophy=True, mosaic=True,
-    embed_colour=0xC9A227, kicker="MLS CUP FINAL",
+    frame=False, trophy=True, mosaic=False,
+    embed_colour=0xBFA05C, kicker="MLS CUP FINAL",
 )
 
 
@@ -85,14 +84,7 @@ def is_mls_cup_final(match) -> bool:
         return True
     if getattr(match, "competition_type", None) == ESPN_MLS_CUP_TYPE and slug in ("", ESPN_MLS_CUP_SLUG):
         return True
-    name = _norm(getattr(match, "competition_name", ""))
-    round_name = _norm(getattr(match, "competition_round", ""))
-    if name in ("mls cup", "mls cup final"):
-        return True
-    if name in ("major league soccer", "mls") and round_name in ("final", "mls cup final"):
-        return True
-    headline = _norm(getattr(match, "headline", ""))
-    return headline in ("mls cup", "mls cup final")
+    return is_mls_cup(match)
 
 
 def theme_for(match) -> Theme:

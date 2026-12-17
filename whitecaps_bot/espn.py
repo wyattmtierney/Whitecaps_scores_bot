@@ -9,6 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import aiohttp
+from whitecaps_bot.competition import espn_context
 
 from whitecaps_bot.apifootball import (
     Absence,
@@ -336,6 +337,7 @@ class EspnClient:
             home_alt_color=str(home_team.get("alternateColor") or ""),
             away_alt_color=str(away_team.get("alternateColor") or ""),
             headline=self._competition_headline(comp),
+            **espn_context(event, comp),
             competition_slug=str((event.get("season") or {}).get("slug") or ""),
             competition_type=(event.get("season") or {}).get("type")
             if isinstance((event.get("season") or {}).get("type"), int) else None,
@@ -679,6 +681,7 @@ class EspnClient:
         detail = status_type.get("shortDetail") or status_type.get("detail") or ""
         m = re.search(r"(\d+)", detail)
         return {
+            **espn_context(header, comp),
             "home_goals": home_goals,
             "away_goals": away_goals,
             "home_shootout": _optional_score(home.get("shootoutScore")),

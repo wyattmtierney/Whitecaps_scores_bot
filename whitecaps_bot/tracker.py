@@ -103,7 +103,7 @@ DRAW_GRAY = 0x95A5A6
 YELLOW_CARD_COLOR = 0xFFCC00
 RED_CARD_COLOR = 0xFF0000
 FOOTER = "Data: ESPN"
-MLS_CUP_GOLD = 0xC9A227
+MLS_CUP_GOLD = 0xBFA05C
 BANNER_FILENAME = "matchday.png"
 BANNER_DESCRIPTION = "Matchday poster with a line drawing of BC Place."
 FORUM_CREST_FILENAME = "opponent-crest.png"
@@ -229,7 +229,7 @@ class MatchTracker:
         self.last_score_post_time: datetime | None = None
         self.posted_event_keys: set[str] = set()
         self.halftime_posted: bool = False
-        self.extra_time_posted: bool = False
+        self.posted_phases = set()
         self.shootout_posted: bool = False
         self.fulltime_posted: bool = False
         # Tracks fixture IDs that already have a forum thread (persists across resets)
@@ -501,7 +501,7 @@ class MatchTracker:
             ))
             file = posters.attachment(posters.starting_xi, filename,
                                       f"Starting XI poster for {lineup.team_name}.",
-                                      lineup, palette, theme_for(match))
+                                      lineup, palette, match)
             if file:
                 embed.set_image(url=f"attachment://{filename}")
                 files.append(file)
@@ -797,7 +797,7 @@ class MatchTracker:
         self.last_score_post_time = None
         self.posted_event_keys.clear()
         self.halftime_posted = False
-        self.extra_time_posted = False
+        self.posted_phases.clear()
         self.shootout_posted = False
         self.lineup_posted = False
         self.fulltime_posted = False
